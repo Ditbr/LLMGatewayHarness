@@ -59,7 +59,10 @@ class OpenAICompatProvider(AbstractProvider):
         )
         if resp.status_code != 200:
             raise UpstreamError(resp.status_code, resp.text, provider=self.name)
-        return ChatCompletionResponse.model_validate(resp.json())
+        try:
+            return ChatCompletionResponse.model_validate(resp.json())
+        except ValueError as exc:
+            raise UpstreamError(502, "Invalid upstream response payload", self.name) from exc
 
     async def _frames(
         self,
@@ -67,7 +70,7 @@ class OpenAICompatProvider(AbstractProvider):
         request: ChatCompletionRequest,
         stats: StreamStats,
     ) -> AsyncGenerator[bytes, None]:
-        include_usage = request.stream_options is None or request.stream_options.include_usage
+        include_usage = bool(request.stream_options and request.stream_options.include_usage)
         started = False
         async for field, data in sse_events(response):
             if field == "comment":

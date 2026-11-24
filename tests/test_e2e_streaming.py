@@ -13,7 +13,7 @@ from fastapi import FastAPI, Request
 from app import main
 from app.config import Settings
 from app.providers.base import OpenedStream, StreamStats
-from app.schemas.openai import ChatCompletionResponse
+from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse
 from mock_upstream import server as mock
 
 MODELS = ["gpt-4o-mini", "claude-test"]
@@ -288,3 +288,48 @@ async def test_total_timeout_includes_handshake(services, monkeypatch):
     tokens = [c for c in frames[:-1] if c["choices"][0]["delta"].get("content")]
     assert 1 <= len(tokens) <= 2
     await wait_active(client, url, 0)
+
+
+async def test_total_timeout_before_response_start():
+    messages = []
+    start_attempts = []
+
+    async def receive():
+        await asyncio.Event().wait()
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            start_attempts.append(message["status"])
+            if message["status"] == 200:
+                await asyncio.Event().wait()
+        messages.append(message)
+
+    async def frames():
+        yield b"second"
+
+    upstream = httpx.Response(200, stream=httpx.ByteStream(b""))
+    opened = OpenedStream(b"first", frames(), StreamStats(), upstream)
+
+    class Provider:
+        async def open_stream(self, *args):
+            return opened
+
+    settings = Settings(_env_file=None, timeout_total=0.05)
+    async with httpx.AsyncClient() as client:
+        response = main.ProxyStreamResponse(
+            Provider(),
+            client,
+            ChatCompletionRequest(model="test", messages=[], stream=True),
+            {},
+            settings,
+        )
+        await response({"type": "http"}, receive, send)
+
+    assert start_attempts == [200, 504]
+    assert [message["type"] for message in messages] == [
+        "http.response.start",
+        "http.response.body",
+    ]
+    assert messages[0]["status"] == 504
+    assert json.loads(messages[1]["body"])["detail"] == "Upstream request timed out"
+    assert upstream.is_closed

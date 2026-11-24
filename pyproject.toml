@@ -3,7 +3,7 @@ name = "llm-gateway-harness"
 version = "0.1.0"
 description = "High-concurrency LLM Gateway & Smart Router in Python (FastAPI + asyncio + httpx)"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 dependencies = [
     "anyio>=4.1.0",
     "fastapi>=0.115.0",

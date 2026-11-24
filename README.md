@@ -4,6 +4,9 @@
 
 ## 文档导航
 
+- [项目整体工程计划表（Phase 1 ~ Phase 4 进度总表）](docs/project-plan.md)
+- [Phase 1 详细工程计划表（P1-1 ~ P1-5 实施细则）](docs/phase1-plan.md)
+- [Phase 1 Code Review 修复清单（F1-1 ~ F1-5）](docs/phase1-fix.md)
 - [4 周开发计划表与每周后端知识大纲](docs/study-plan.md)
 - [项目开发计划与学习指南](docs/learning-guide.md)
 - [Week 1 深度学习手册（Markdown）](docs/week1-handbook.md)

@@ -5,6 +5,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 
 import httpx
 import orjson
+from pydantic import BaseModel
 
 from app.providers.base import AbstractProvider, StreamStats, UpstreamError, sse_events
 from app.schemas.openai import (
@@ -65,6 +66,24 @@ def _sse_frame(obj: Dict[str, Any]) -> bytes:
     return b"data: " + orjson.dumps(obj) + b"\n\n"
 
 
+class _AnthropicContentBlock(BaseModel):
+    type: str
+    text: Optional[str] = None
+
+
+class _AnthropicUsage(BaseModel):
+    input_tokens: int
+    output_tokens: int
+
+
+class _AnthropicMessage(BaseModel):
+    id: str
+    model: str
+    content: List[_AnthropicContentBlock]
+    stop_reason: Optional[str]
+    usage: _AnthropicUsage
+
+
 class AnthropicProvider(AbstractProvider):
     """Adapter for Anthropic /v1/messages with OpenAI SSE state-machine conversion."""
 
@@ -109,25 +128,23 @@ class AnthropicProvider(AbstractProvider):
         if resp.status_code != 200:
             raise UpstreamError(resp.status_code, resp.text, provider=self.name)
 
-        data = resp.json()
-        text_blocks = [
-            block.get("text", "")
-            for block in data.get("content", [])
-            if isinstance(block, dict) and block.get("type") == "text"
-        ]
-        usage_raw = data.get("usage") or {}
-        in_tok = int(usage_raw.get("input_tokens", 0))
-        out_tok = int(usage_raw.get("output_tokens", 0))
+        try:
+            data = _AnthropicMessage.model_validate_json(resp.content)
+            text = "".join(block.text for block in data.content if block.type == "text")
+        except (ValueError, TypeError) as exc:
+            raise UpstreamError(502, "Invalid upstream response payload", self.name) from exc
 
+        in_tok = data.usage.input_tokens
+        out_tok = data.usage.output_tokens
         return ChatCompletionResponse(
-            id=data.get("id", f"chatcmpl-{int(time.time())}"),
+            id=data.id,
             created=int(time.time()),
-            model=data.get("model", request.model),
+            model=data.model,
             choices=[
                 ChatCompletionChoice(
                     index=0,
-                    message=ChatMessage(role="assistant", content="".join(text_blocks)),
-                    finish_reason=map_stop_reason(data.get("stop_reason")),
+                    message=ChatMessage(role="assistant", content=text),
+                    finish_reason=map_stop_reason(data.stop_reason),
                 )
             ],
             usage=Usage(

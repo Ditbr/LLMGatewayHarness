@@ -174,7 +174,14 @@ class ProxyStreamResponse(Response):
                 group.cancel_scope.cancel()
 
     async def _proxy(self, scope: Scope, receive: Receive, send: Send) -> None:
-        started = False
+        headers_sent = False
+
+        async def tracked_send(message: Message) -> None:
+            nonlocal headers_sent
+            await send(message)
+            if message["type"] == "http.response.start":
+                headers_sent = True
+
         try:
             with anyio.fail_after(self.settings.timeout_total):
                 async with AsyncExitStack() as cleanup:
@@ -191,10 +198,9 @@ class ProxyStreamResponse(Response):
                         media_type="text/event-stream",
                         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
                     )
-                    started = True
-                    await response.stream_response(send)
+                    await response.stream_response(tracked_send)
         except (UpstreamError, TimeoutError, httpx.RequestError) as exc:
-            if not started:
+            if not headers_sent:
                 await _upstream_failure(exc)(scope, receive, send)
             else:
                 # Headers have been sent. Bound the final write for a stalled reader.

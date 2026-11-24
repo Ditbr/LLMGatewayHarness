@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
@@ -61,7 +63,8 @@ async def test_invalid_first_frame_closes_response(provider, wire):
         ("claude-test", AnthropicProvider("http://mock", "")),
     ],
 )
-async def test_stream_stats_without_usage_frame(model, provider):
+@pytest.mark.parametrize("stream_options", [None, StreamOptions(include_usage=False)])
+async def test_stream_stats_without_usage_frame(model, provider, stream_options):
     if model == "gpt-test":
         wire = (
             b': waiting\n\ndata: {"id":"c","model":"gpt-test","created":1,'
@@ -78,19 +81,48 @@ async def test_stream_stats_without_usage_frame(model, provider):
         )
     response = httpx.Response(200, stream=httpx.ByteStream(wire))
     request = ChatCompletionRequest(
-        model=model, messages=[], stream=True, stream_options=StreamOptions(include_usage=False)
+        model=model, messages=[], stream=True, stream_options=stream_options
     )
-    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response)) as client:
+
+    def upstream(req):
+        if model == "gpt-test":
+            assert json.loads(req.content)["stream_options"] == {"include_usage": True}
+        return response
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
         opened = await provider.open_stream(client, request)
         try:
             assert opened.first_frame.startswith(b"data: {")
             assert opened.stats.ttft_seconds > 0
             frames = [frame async for frame in opened.frames]
             assert frames[-1] == b"data: [DONE]\n\n"
-            assert all(b'"choices":[]' not in frame for frame in frames)
+            chunks = [
+                json.loads(b"\n".join(line[6:] for line in frame.splitlines()))
+                for frame in [opened.first_frame, *frames[:-1]]
+                if frame.startswith(b"data: ")
+            ]
+            assert chunks and all(chunk["choices"] for chunk in chunks)
             assert opened.stats.usage.total_tokens == 3
             if model == "gpt-test":
                 assert frames[0] == b": heartbeat\n\n"
         finally:
             await opened.close()
         assert response.is_closed
+
+
+@pytest.mark.parametrize(
+    "provider",
+    [
+        OpenAICompatProvider("http://mock", ""),
+        AnthropicProvider("http://mock", ""),
+    ],
+)
+@pytest.mark.parametrize("wire", [b"<html>bad gateway</html>", b"{}", b"[]"])
+async def test_nonstream_invalid_json_or_schema_raises_502(provider, wire):
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, content=wire))
+    request = ChatCompletionRequest(model="test", messages=[])
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(UpstreamError, match="Invalid upstream response payload") as error:
+            await provider.chat_completion(client, request)
+    assert error.value.status_code == 502
+    assert error.value.provider == provider.name
