@@ -3,13 +3,16 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import AsyncGenerator, Dict, Optional, Union
+from typing import AsyncGenerator, Callable, Dict, Optional, Union
 
 import anyio
 import httpx
 import orjson
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -17,7 +20,13 @@ from app.config import Settings, get_settings
 from app.observability.context import new_trace_id, trace_id_var
 from app.providers.base import AbstractProvider, OpenedStream, UpstreamError
 from app.providers.registry import ProviderRegistry
+from app.resilience.circuit_breaker import CircuitOpenError
+from app.resilience.gateway import GatewayResilience, RateLimitExceeded
+from app.resilience.rate_limiter import FailOpenRateLimiter, MemoryRateLimiter, RedisRateLimiter
+from app.resilience.retry import UPSTREAM_ERRORS, call_upstream, counts_as_failure
 from app.schemas.openai import ChatCompletionRequest
+
+GATEWAY_ERRORS = UPSTREAM_ERRORS + (RateLimitExceeded, CircuitOpenError)
 
 logger = logging.getLogger("llm_gateway")
 logging.basicConfig(
@@ -40,20 +49,31 @@ async def lifespan(app: FastAPI):
         write=settings.timeout_write,
         pool=settings.timeout_pool,
     )
-    app.state.settings = settings
-    app.state.http_client = httpx.AsyncClient(limits=limits, timeout=timeout)
-    app.state.registry = ProviderRegistry(settings)
-    logger.info(
-        "Gateway started (max_connections=%d, read_timeout=%.1fs, ttft_timeout=%.1fs)",
-        settings.http_max_connections,
-        settings.timeout_read,
-        settings.timeout_ttft,
-    )
-    try:
+    async with AsyncExitStack() as cleanup:
+        app.state.settings = settings
+        app.state.http_client = await cleanup.enter_async_context(
+            httpx.AsyncClient(limits=limits, timeout=timeout)
+        )
+        registry = app.state.registry = ProviderRegistry(settings)
+        limiter = None
+        if settings.rate_limit_enabled:
+            memory = MemoryRateLimiter(settings.rate_limit_rpm, settings.rate_limit_tpm)
+            limiter = memory
+            if settings.rate_limit_backend == "redis":
+                redis = await cleanup.enter_async_context(
+                    Redis.from_url(
+                        settings.redis_url,
+                        socket_timeout=settings.redis_timeout,
+                        socket_connect_timeout=settings.redis_timeout,
+                        retry=Retry(NoBackoff(), 0),
+                    )
+                )
+                limiter = FailOpenRateLimiter(
+                    RedisRateLimiter(redis, settings.rate_limit_rpm, settings.rate_limit_tpm),
+                    memory,
+                )
+        app.state.resilience = GatewayResilience(settings, registry, limiter)
         yield
-    finally:
-        await app.state.http_client.aclose()
-        logger.info("Gateway stopped and HTTPX connection pool closed.")
 
 
 app = FastAPI(
@@ -101,18 +121,47 @@ def _stream_error(exc: Exception) -> bytes:
     return b"data: " + orjson.dumps({"error": error}) + b"\n\n"
 
 
+@asynccontextmanager
+async def _cancel_on_disconnect(receive: Receive):
+    async with anyio.create_task_group() as group:
+
+        async def watch_disconnect() -> None:
+            while (await receive())["type"] != "http.disconnect":
+                pass
+            group.cancel_scope.cancel()
+
+        group.start_soon(watch_disconnect)
+        try:
+            yield
+        finally:
+            group.cancel_scope.cancel()
+
+
 def _upstream_failure(exc: Exception) -> JSONResponse:
+    if isinstance(exc, RateLimitExceeded):
+        return JSONResponse(
+            {"detail": "Rate limit exceeded"},
+            status_code=429,
+            headers={"Retry-After": str(exc.retry_after)},
+        )
+    if isinstance(exc, CircuitOpenError):
+        return JSONResponse({"detail": str(exc)}, status_code=503)
     if isinstance(exc, UpstreamError):
         return JSONResponse(
             {"detail": {"provider": exc.provider, "message": exc.message}},
             status_code=exc.status_code,
+            headers={"Retry-After": exc.retry_after} if exc.retry_after else None,
         )
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
         return JSONResponse({"detail": "Upstream request timed out"}, status_code=504)
     return JSONResponse({"detail": f"Upstream connection error: {exc}"}, status_code=502)
 
 
-async def _bounded_sse_stream(opened: OpenedStream, maxsize: int) -> AsyncGenerator[bytes, None]:
+async def _bounded_sse_stream(
+    opened: OpenedStream,
+    maxsize: int,
+    on_error: Callable[[Exception], None] | None = None,
+) -> AsyncGenerator[bytes, None]:
     queue: asyncio.Queue[Optional[Union[bytes, Exception]]] = asyncio.Queue(maxsize=maxsize)
 
     async def produce() -> None:
@@ -120,6 +169,8 @@ async def _bounded_sse_stream(opened: OpenedStream, maxsize: int) -> AsyncGenera
             async for frame in opened.frames:
                 await queue.put(frame)
         except Exception as exc:
+            if on_error is not None:
+                on_error(exc)
             await queue.put(exc)
         else:
             await queue.put(None)
@@ -151,6 +202,8 @@ class ProxyStreamResponse(Response):
         body: ChatCompletionRequest,
         headers: Dict[str, str],
         settings: Settings,
+        resilience: GatewayResilience | None = None,
+        request_headers: Headers | None = None,
     ):
         super().__init__()
         self.provider = provider
@@ -158,40 +211,73 @@ class ProxyStreamResponse(Response):
         self.body_request = body
         self.upstream_headers = headers
         self.settings = settings
+        self.resilience = resilience
+        self.request_headers = request_headers if request_headers is not None else Headers()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        async with anyio.create_task_group() as group:
+        async with _cancel_on_disconnect(receive):
+            async with AsyncExitStack() as settlement:
+                await self._proxy(scope, receive, send, settlement)
 
-            async def watch_disconnect() -> None:
-                while (await receive())["type"] != "http.disconnect":
-                    pass
-                group.cancel_scope.cancel()
-
-            group.start_soon(watch_disconnect)
-            try:
-                await self._proxy(scope, receive, send)
-            finally:
-                group.cancel_scope.cancel()
-
-    async def _proxy(self, scope: Scope, receive: Receive, send: Send) -> None:
+    async def _proxy(
+        self, scope: Scope, receive: Receive, send: Send, settlement: AsyncExitStack
+    ) -> None:
         headers_sent = False
+        reservation = None
+        breaker = permit = None
+        stream_error = None
+
+        def on_error(error: Exception) -> None:
+            nonlocal stream_error
+            stream_error = error
 
         async def tracked_send(message: Message) -> None:
             nonlocal headers_sent
             await send(message)
             if message["type"] == "http.response.start":
                 headers_sent = True
+            elif reservation is not None:
+                reservation.observe_frame(message.get("body", b""))
 
         try:
-            with anyio.fail_after(self.settings.timeout_total):
-                async with AsyncExitStack() as cleanup:
-                    opened = await self.provider.open_stream(
-                        self.client,
-                        self.body_request,
-                        self.upstream_headers,
+            deadline = asyncio.get_running_loop().time() + self.settings.timeout_total
+            async with asyncio.timeout_at(deadline):
+                if self.resilience is not None:
+                    reservation = await self.resilience.reserve(
+                        self.body_request, self.request_headers, settlement
                     )
+                async with AsyncExitStack() as cleanup:
+                    if self.resilience is None:
+                        opened = await self.provider.open_stream(
+                            self.client, self.body_request, self.upstream_headers
+                        )
+                    else:
+                        opened, breaker, permit = await call_upstream(
+                            self.resilience.registry.resolve_chain(self.body_request.model),
+                            self.resilience.breakers,
+                            self.resilience.policy,
+                            deadline,
+                            lambda target: target.provider.open_stream(
+                                self.client,
+                                self.body_request.model_copy(
+                                    update={"model": target.upstream_model}
+                                ),
+                                self.upstream_headers,
+                            ),
+                        )
                     cleanup.push_async_callback(opened.close)
-                    frames = _bounded_sse_stream(opened, self.settings.stream_queue_maxsize)
+                    if reservation is not None:
+                        reservation.opened = True
+
+                        async def record_usage() -> None:
+                            if opened.stats.usage is not None:
+                                reservation.actual_tokens = opened.stats.usage.total_tokens
+
+                        settlement.push_async_callback(record_usage)
+
+                    frames = _bounded_sse_stream(
+                        opened, self.settings.stream_queue_maxsize, on_error
+                    )
                     cleanup.push_async_callback(frames.aclose)
                     response = StreamingResponse(
                         frames,
@@ -199,13 +285,21 @@ class ProxyStreamResponse(Response):
                         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
                     )
                     await response.stream_response(tracked_send)
-        except (UpstreamError, TimeoutError, httpx.RequestError) as exc:
+                    if breaker is not None and stream_error is None:
+                        breaker.record_success(permit)
+                        permit = None
+        except GATEWAY_ERRORS as exc:
             if not headers_sent:
                 await _upstream_failure(exc)(scope, receive, send)
             else:
-                # Headers have been sent. Bound the final write for a stalled reader.
                 with anyio.move_on_after(self.settings.timeout_write):
                     await send({"type": "http.response.body", "body": _stream_error(exc)})
+        finally:
+            if breaker is not None and permit is not None:
+                if stream_error is not None and counts_as_failure(stream_error):
+                    breaker.record_failure(permit)
+                else:
+                    breaker.release(permit)
 
 
 @app.get("/healthz")
@@ -222,14 +316,34 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
     provider = registry.resolve(body.model)
     extra_headers = _extract_passthrough_headers(request)
 
+    resilience: GatewayResilience = request.app.state.resilience
     if body.stream:
-        return ProxyStreamResponse(provider, client, body, extra_headers, settings)
-
-    try:
-        result = await asyncio.wait_for(
-            provider.chat_completion(client=client, request=body, extra_headers=extra_headers),
-            timeout=settings.timeout_total,
+        return ProxyStreamResponse(
+            provider, client, body, extra_headers, settings, resilience, request.headers
         )
-        return JSONResponse(content=result.model_dump(exclude_none=True))
-    except (UpstreamError, asyncio.TimeoutError, httpx.RequestError) as exc:
-        return _upstream_failure(exc)
+
+    response = Response(status_code=499)
+    async with _cancel_on_disconnect(request.receive):
+        async with AsyncExitStack() as settlement:
+            try:
+                deadline = asyncio.get_running_loop().time() + settings.timeout_total
+                async with asyncio.timeout_at(deadline):
+                    reservation = await resilience.reserve(body, request.headers, settlement)
+                    result, breaker, permit = await call_upstream(
+                        registry.resolve_chain(body.model),
+                        resilience.breakers,
+                        resilience.policy,
+                        deadline,
+                        lambda target: target.provider.chat_completion(
+                            client,
+                            body.model_copy(update={"model": target.upstream_model}),
+                            extra_headers,
+                        ),
+                    )
+                    breaker.record_success(permit)
+                    if reservation is not None:
+                        await resilience.record_completion(reservation, result)
+                    response = JSONResponse(content=result.model_dump(exclude_none=True))
+            except GATEWAY_ERRORS as exc:
+                response = _upstream_failure(exc)
+    return response

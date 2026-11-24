@@ -12,6 +12,8 @@ dependencies = [
     "pydantic>=2.7.0",
     "pydantic-settings>=2.3.0",
     "orjson>=3.10.0",
+    "redis>=5.0.0",
+    "tiktoken>=0.7.0",
 ]
 
 [project.optional-dependencies]

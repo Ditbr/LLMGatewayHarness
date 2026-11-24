@@ -7,6 +7,7 @@
 - [项目整体工程计划表（Phase 1 ~ Phase 4 进度总表）](docs/project-plan.md)
 - [Phase 1 详细工程计划表（P1-1 ~ P1-5 实施细则）](docs/phase1-plan.md)
 - [Phase 1 Code Review 修复清单（F1-1 ~ F1-5）](docs/phase1-fix.md)
+- [Phase 2 详细工程计划表（P2-1 ~ P2-5 限流、熔断与故障转移）](docs/phase2-plan.md)
 - [4 周开发计划表与每周后端知识大纲](docs/study-plan.md)
 - [项目开发计划与学习指南](docs/learning-guide.md)
 - [Week 1 深度学习手册（Markdown）](docs/week1-handbook.md)
@@ -74,3 +75,16 @@ curl -N -X POST http://127.0.0.1:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"claude-3-5-sonnet-20241022","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"system","content":"简洁回答"},{"role":"user","content":"测试 Claude 流式"}]}'
 ```
+
+## Phase 2 本地验收
+
+从项目根目录启动 Redis，再运行包含 Redis 集成测试的完整套件。
+
+```bash
+docker compose up -d --wait redis
+TEST_REDIS_URL=redis://127.0.0.1:6379/0 .venv/bin/pytest -v
+```
+
+网关默认使用 Redis 实施每租户的 RPM 和 TPM 限额。Redis 不可达时，网关切换到进程内限流，恢复后新请求自动切回 Redis。用 `RATE_LIMIT_BACKEND=memory` 可以直接启动单机模式。阈值、重试次数和备选模型见 [.env.example](.env.example)。
+
+Token 估算使用本地缓存的 `cl100k_base` 编码表。缓存缺失时，网关按 UTF-8 字节估算。需要预热编码表时，可在联网环境中执行 `.venv/bin/python -c 'import tiktoken; tiktoken.get_encoding("cl100k_base")'`。

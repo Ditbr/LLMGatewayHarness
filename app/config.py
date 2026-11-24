@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -43,7 +44,27 @@ class Settings(BaseSettings):
     # Streaming backpressure
     stream_queue_maxsize: int = Field(default=32, gt=0)
 
-    # Redis (Week 2+)
+    rate_limit_enabled: bool = True
+    rate_limit_backend: Literal["redis", "memory"] = "redis"
+    rate_limit_rpm: int = Field(default=60, gt=0)
+    rate_limit_tpm: int = Field(default=100_000, gt=0)
+    rate_limit_default_max_tokens: int = Field(default=512, gt=0)
+    redis_timeout: float = Field(default=0.25, gt=0)
+
+    cb_window_seconds: float = Field(default=30.0, gt=0)
+    cb_min_requests: int = Field(default=5, gt=0)
+    cb_failure_rate_threshold: float = Field(default=0.5, gt=0, le=1)
+    cb_cooldown_seconds: float = Field(default=15.0, ge=0)
+    cb_half_open_max_probes: int = Field(default=1, gt=0)
+
+    retry_max_attempts: int = Field(default=2, gt=0)
+    retry_base_delay: float = Field(default=0.1, ge=0)
+    retry_max_delay: float = Field(default=2.0, ge=0)
+    enable_fallback: bool = True
+    fallback_anthropic_model: str = "claude-sonnet-4-6"
+    fallback_openai_model: str = "gpt-4o-mini"
+
+    # Redis
     redis_url: str = "redis://127.0.0.1:6379/0"
 
 

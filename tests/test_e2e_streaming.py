@@ -64,6 +64,9 @@ async def services(monkeypatch):
             timeout_read=0.25,
             timeout_total=3,
             stream_queue_maxsize=1,
+            rate_limit_enabled=False,
+            retry_max_attempts=1,
+            enable_fallback=False,
         )
         monkeypatch.setattr(main, "get_settings", lambda: settings)
         async with serve(main.app) as gateway:

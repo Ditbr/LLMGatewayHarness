@@ -126,7 +126,9 @@ class AnthropicProvider(AbstractProvider):
             headers=self._build_headers(extra_headers),
         )
         if resp.status_code != 200:
-            raise UpstreamError(resp.status_code, resp.text, provider=self.name)
+            raise UpstreamError(
+                resp.status_code, resp.text, self.name, resp.headers.get("Retry-After")
+            )
 
         try:
             data = _AnthropicMessage.model_validate_json(resp.content)

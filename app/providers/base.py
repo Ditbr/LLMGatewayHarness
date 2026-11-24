@@ -13,11 +13,18 @@ from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse, Us
 
 
 class UpstreamError(Exception):
-    def __init__(self, status_code: int, message: str, provider: str = "unknown") -> None:
+    def __init__(
+        self,
+        status_code: int,
+        message: str,
+        provider: str = "unknown",
+        retry_after: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.message = message
         self.provider = provider
+        self.retry_after = retry_after
 
 
 @dataclass
@@ -152,7 +159,9 @@ class AbstractProvider(ABC):
                 response = await client.send(req, stream=True)
                 if response.status_code != 200:
                     body = (await response.aread()).decode("utf-8", errors="replace")
-                    raise UpstreamError(response.status_code, body, self.name)
+                    raise UpstreamError(
+                        response.status_code, body, self.name, response.headers.get("Retry-After")
+                    )
                 frames = self._timed_frames(response, request, stats, read_timeout)
                 first = await frames.__anext__()
                 stats.ttft_seconds = time.monotonic() - start

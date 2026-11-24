@@ -54,25 +54,25 @@ Client (OpenAI SDK / curl)
 
 **目标**：构建传统后端面试最硬核的分布式稳定性防线，彻底解决多 Worker 状态隔离与上游抖动问题。
 
-- [ ] **P2-1 单机 + 分布式双维度限流（`app/resilience/rate_limiter.py`）**
-  - [ ] 抽象 `RateLimiter` 接口（按租户/API Key/模型维度）
-  - [ ] 实现内存版 Token Bucket（本地兜底与单测对比）
-  - [ ] 编写 **Redis + Lua** 原子脚本实现分布式 **RPM + TPM** 双维限流
-  - [ ] 接入 `tiktoken`（通过 `asyncio.to_thread` 防阻塞）实现 **TPM 预扣 + 流式结束/中断后按真实 `usage` 校准**
-  - [ ] 实现 Redis 异常时的 **Fail-Open** 优雅降级策略与标准 `429` + `Retry-After` 响应头
-- [ ] **P2-2 手写三态熔断器（`app/resilience/circuit_breaker.py`）**
-  - [ ] 实现 Closed / Open / Half-Open 状态机（基于滑动时间窗统计 5xx / 429 / 超时错误率）
-  - [ ] Half-Open 状态限制并发探针数（防止恢复瞬间并发穿透）
-  - [ ] 暴露各 Provider 实时健康状态供 Router 与指标采集使用
-- [ ] **P2-3 退避重试与 Fallback 链（`app/resilience/retry.py`）**
-  - [ ] 区分可重试错误（`429 / 502 / 503 / 504 / Timeout`）与不可重试错误（`400 / 401 / 403`）
-  - [ ] 实现 **Exponential Backoff + Full Jitter** 防止惊群效应
-  - [ ] 支持主备 Provider Fallback 链配置，严格保证**仅首包前可无感切换**，已输出 chunk 后不再重放
-- [ ] **P2-4 故障注入与并发竞态测试（`tests/test_resilience.py`）**
-  - [ ] Docker 启动 Redis，高并发压测验证 Lua 限流无超卖
-  - [ ] 注入 30% 上游错误，验证自动熔断 → Fallback 切备 → 冷却后 Half-Open 恢复全流程
+- [x] **P2-1 单机 + 分布式双维度限流（`app/resilience/rate_limiter.py`）**
+  - [x] 抽象 `RateLimiter` 接口（通过 API Key 或 Bearer 识别租户，同租户共享配额）
+  - [x] 实现内存版 Token Bucket（本地兜底与单测对比）
+  - [x] 编写 **Redis + Lua** 原子脚本实现分布式 **RPM + TPM** 双维限流
+  - [x] 接入 `tiktoken`（通过 `asyncio.to_thread` 防阻塞）实现 **TPM 预扣 + 流式结束或中断后按 `usage` 或已转发内容校准**
+  - [x] 实现 Redis 异常时的 **Fail-Open** 优雅降级策略与标准 `429` + `Retry-After` 响应头
+- [x] **P2-2 手写三态熔断器（`app/resilience/circuit_breaker.py`）**
+  - [x] 实现 Closed / Open / Half-Open 状态机（基于滑动时间窗统计 5xx / 429 / 超时错误率）
+  - [x] Half-Open 状态限制并发探针数（防止恢复瞬间并发穿透）
+  - [x] 暴露各 Provider 实时健康状态供 Router 与指标采集使用
+- [x] **P2-3 退避重试与 Fallback 链（`app/resilience/retry.py`）**
+  - [x] 区分可重试错误（`429 / 502 / 503 / 504 / Timeout`）与不可重试错误（`400 / 401 / 403`）
+  - [x] 实现 **Exponential Backoff + Full Jitter** 防止惊群效应
+  - [x] 支持主备 Provider Fallback 链配置，严格保证**仅首包前可无感切换**，已输出 chunk 后不再重放
+- [x] **P2-4 故障注入与并发竞态测试（`tests/test_resilience.py`）**
+  - [x] Docker 启动 Redis，高并发压测验证 Lua 限流无超卖
+  - [x] 注入 30% 上游错误，验证自动熔断 → Fallback 切备 → 冷却后 Half-Open 恢复全流程
 
-**Phase 2 验收里程碑**：停掉主 Provider 或注入高比例 429/500 时，客户端请求成功率保持 > 99%（通过 Fallback 兜底），停掉 Redis 时网关不宕机。
+**Phase 2 验收结果。** Docker Redis 与不可达 Redis 场景均通过。100 次并发请求中有 30 次携带主路由 503 故障条件，客户端成功率为 100%。参见 [Phase 2 详细计划](phase2-plan.md)。
 
 ---
 

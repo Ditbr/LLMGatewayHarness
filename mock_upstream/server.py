@@ -88,8 +88,12 @@ async def mock_openai_chat(request: Request):
     """Simulate OpenAI / DeepSeek /v1/chat/completions (non-streaming & SSE)."""
     body = await request.json()
     trace_id = request.headers.get("X-Trace-Id", "-")
-    status_override = _parse_int_header(request, "X-Mock-Status", 200)
-    ttft_ms = _parse_int_header(request, "X-Mock-TTFT-Ms", 150)
+    status_override = _parse_int_header(
+        request, "X-Mock-OpenAI-Status", _parse_int_header(request, "X-Mock-Status", 200)
+    )
+    ttft_ms = _parse_int_header(
+        request, "X-Mock-OpenAI-TTFT-Ms", _parse_int_header(request, "X-Mock-TTFT-Ms", 150)
+    )
     interval_ms = _parse_int_header(request, "X-Mock-Chunk-Interval-Ms", 60)
     stall_after = _parse_int_header(request, "X-Mock-Stall-After", 0)
     stall_seconds = _parse_int_header(request, "X-Mock-Stall-Seconds", 30)
@@ -205,8 +209,12 @@ async def mock_anthropic_messages(request: Request):
     """Simulate Anthropic /v1/messages (non-streaming & SSE)."""
     body = await request.json()
     trace_id = request.headers.get("X-Trace-Id", "-")
-    status_override = _parse_int_header(request, "X-Mock-Status", 200)
-    ttft_ms = _parse_int_header(request, "X-Mock-TTFT-Ms", 150)
+    status_override = _parse_int_header(
+        request, "X-Mock-Anthropic-Status", _parse_int_header(request, "X-Mock-Status", 200)
+    )
+    ttft_ms = _parse_int_header(
+        request, "X-Mock-Anthropic-TTFT-Ms", _parse_int_header(request, "X-Mock-TTFT-Ms", 150)
+    )
     interval_ms = _parse_int_header(request, "X-Mock-Chunk-Interval-Ms", 60)
 
     stall_after = _parse_int_header(request, "X-Mock-Stall-After", 0)

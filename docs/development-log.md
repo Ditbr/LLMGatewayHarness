@@ -101,3 +101,33 @@
 **验证。** Python 3.13.18 上运行 `.venv/bin/pytest -v`，36 项通过。用 `uv run --no-project --python 3.11 --with-requirements requirements.txt python -m pytest -q` 在独立的 Python 3.11.18 环境中复测，36 项通过。提交前通过 `git diff --cached --check`。
 
 **交付与交接。** 修复提交为 `39f9c6e`。分别执行 `git push origin main` 和 `git push gitee main`，用 `git ls-remote` 验证两端指向该提交。勾选 F1-5 并将验收结果纳入阶段计划。下一项仍是 Phase 2 的 RPM/TPM 限流。
+
+
+## 2026-11-24 · 编写第二阶段详细工程计划
+
+**目标与起点。** 基于第一阶段修复交付后的基线（`c27649c`，双端已同步，36 项测试通过），制定 Phase 2（分布式限流、三态熔断、退避重试与首包前 Fallback）的可执行详细工程计划。
+
+1. 先核对本日志最近交接记录、[第一阶段修复清单](phase1-fix.md)、[网关主入口](../app/main.py)、[路由注册表](../app/providers/registry.py) 与 [配置模块](../app/config.py)，确认 `open_stream()` 首帧握手、`StreamStats` 用量采集和 `headers_sent` 精确追踪已全部就绪。
+2. 编写 [Phase 2 详细工程计划表](phase2-plan.md)（拆解为 `P2-1` 至 `P2-5`），明确全链路编排顺序与关键工程边界：
+   - `tiktoken` 通过 `asyncio.to_thread` 异步执行并提供无网离线回退估算；
+   - Redis Lua 单脚本同时校验并原子扣减 RPM 与 TPM（任一不足均不误扣），通过 `AsyncExitStack` 在非流式结束、握手全败、流式正常结束、流式中途断连四条路径统一做 TPM 差额校准，并封装 `FailOpenRateLimiter` 保障 Redis 故障时自动降级到内存桶；
+   - 手写基于单调时钟与环形时间分桶的 `CLOSED / OPEN / HALF_OPEN` 熔断器，排除客户端 4xx 与主动断连，限制 `HALF_OPEN` 并发探针防穿透；
+   - 扩展 `ProviderRegistry.resolve_chain()` 支持跨协议主备模型映射，重试与 Fallback 严格限制在 `headers_sent == False` 的首包前阶段，并为 Mock 上游规划协议级独立故障注入头（`X-Mock-OpenAI-Status` / `X-Mock-Anthropic-Status`）。
+3. 在 [README](../README.md) 文档导航中补充 Phase 2 计划表入口。
+
+**验证。** 本次仅新增和更新规划文档，未改动业务代码；工作区当前包含 `docs/phase2-plan.md`、`README.md` 与本日志更新，待提交。
+**交付与交接。** 规划文档已就绪，尚未提交或推送。下一步可按 [phase2-plan.md](phase2-plan.md) 从 `P2-1`（依赖与离线安全 Token 估算器）和 `P2-2`（内存 + Redis Lua 双维限流）开始编码实现。
+
+## 2026-11-24 · 第二阶段实现与验收
+
+**目标与起点。** 从双端已同步的 `c27649c` 开始，按 [Phase 2 详细计划](phase2-plan.md) 实现 RPM/TPM 限流、三态熔断和首帧前重试与切备。
+
+1. 增加 Redis、tiktoken 依赖和默认配置。提示词分词移到 `asyncio.to_thread`；网关仅使用已缓存且哈希匹配的 `cl100k_base` 编码表，离线时按 UTF-8 字节估算。默认限额从每租户 60 RPM 和 100,000 TPM 开始，API Key 和 Bearer 共用租户口径。
+2. 实现内存和 Redis 双桶。Redis 使用单次 Lua 脚本和服务端时钟原子校验并扣减两个额度，桶耗尽返回 HTTP 429 和整数 `Retry-After`。结束时以实际用量修正 TPM，所有握手均失败时退回预扣额度，流中途断开且缺用量帧时按已转发文本的 UTF-8 字节估算。Redis 故障时降级到单进程内存桶。恢复后新请求使用 Redis，已接纳请求仍在原后端结算。
+3. 用 10 个固定时间分桶和单调时钟维护每个 Provider 的熔断状态。限制半开探针数量，旧状态的在途结果用代次隔离。流式探针在首帧握手后继续持有到流结束，所以半途中读超时可重新打开熔断器。客户端离开会释放探针。
+4. 按剩余总时限执行 Full Jitter 重试，解析上游 `Retry-After` 并跳过超预算等待。备选路由替换为目标协议配置的模型名。前置重试仅包裹 `open_stream()`，流内错误走 SSE 错误帧并计入熔断。Mock 增加两套独立状态码与首帧延迟故障头。
+5. 首次新增用例运行发现断连断言低估了中文标点的字节数。修正测试，先核对实际输出再按其 UTF-8 长度验证结算。最低依赖复测发现 `redis-py 5.0.0` 没有 `aclose()`，网关生命周期改用新旧客户端共有的异步上下文管理接口。
+
+**验证。** 用 Docker `redis:7-alpine` 在动态回环端口运行 Redis 7.4.12。Python 3.13.18 运行 `TEST_REDIS_URL=redis://<回环地址>/0 .venv/bin/pytest -v`，62 项通过。Python 3.11.18 用 `uv run --no-project --python 3.11 --with-requirements requirements.txt --with 'redis==5.0.0' --with 'tiktoken==0.7.0' python -m pytest -q` 带相同 Redis 地址复测，62 项通过。另外未设置 Redis 测试地址时，Phase 2 套件有 24 项通过、2 项真实 Redis 专项按条件跳过。Docker Compose 配置、依赖检查、Ruff 基础错误检查和 Git 空白检查均通过。
+
+**量化结果。** 两个独立 Redis 连接并发发起 50 次扣减，TPM 先耗尽时放行 3 次且保留剩余 RPM；另一路 RPM 先耗尽时放行 5 次。24 个并发半开请求只有 1 个获得探针。网关并发发送 100 次请求，其中 30 次携带主路由 503 故障注入头，全部返回 HTTP 200。测试还覆盖不可达 Redis、主备双向切换、首帧后读超时和断连结算。
