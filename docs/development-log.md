@@ -224,3 +224,5 @@
 **验证。** 以 Docker Compose 启动 Redis、Prometheus 和 Grafana。设置 `TEST_REDIS_URL` 后，Python 3.13.18 和 Python 3.11.18 均通过 **86 项**测试，其中 69 项为前两阶段回归，17 项为本阶段新增。Python 3.11 同时使用 Redis 5.0.0、tiktoken 0.7.0 和 prometheus-client 0.20.0。执行 `docker compose config --quiet`、容器内 `promtool check config`、Ruff 基础检查和 `git diff --check`。
 
 **现场联调。** 通过 Uvicorn 启动网关和 Mock，连续发送相同的 `model=auto` 流式请求，确认从 MISS 转为 HIT-EXACT。Prometheus 目标为 UP，QPS 查询获得正值。通过 Grafana 数据源代理执行看板的 14 条 PromQL，全部返回数据，10 个面板已由配置自动加载。确认网关控制台输出可独立解析的 JSON 访问日志。测试使用本地 Mock 和固定示例费率。
+
+**交付与交接。** 用 `git push origin main` 和 `git push gitee main` 交付实现提交 `fb4087c`，通过 `git ls-remote` 核实两端均指向该提交。验收用的 Uvicorn 进程和 Docker Compose 服务已关闭。P3-1 至 P3-5 全部勾选，下一阶段从压测和工程化计划开始。

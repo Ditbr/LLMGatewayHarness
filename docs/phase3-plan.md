@@ -14,7 +14,7 @@
 | **P3-2** | 语义缓存（离线安全 Embedding + 向量检索 + 多轮防污染 + 流式聚合回写） | `app/cache/embeddings.py`、`app/cache/semantic_cache.py`、`app/cache/manager.py` | `[x]` |
 | **P3-3** | 智能路由（复杂度分级降本 + Least-Inflight / EWMA 动态选路） | `app/routing/classifier.py`、`app/routing/router.py`、`app/providers/registry.py` | `[x]` |
 | **P3-4** | 可观测性三支柱（JSON 访问日志 + Prometheus `/metrics` + Grafana 看板） | `app/observability/logging.py`、`app/observability/metrics.py`、`app/main.py`、`docker-compose.yml`、`deploy/prometheus/`、`deploy/grafana/` | `[x]` |
-| **P3-5** | 缓存、路由与观测自动化测试套件 + 双端交付 | `tests/test_cache.py`、`tests/test_routing.py`、`tests/test_observability.py`、`docs/project-plan.md`、`docs/phase3-plan.md`、`docs/development-log.md` | `[ ]` |
+| **P3-5** | 缓存、路由与观测自动化测试套件 + 双端交付 | `tests/test_cache.py`、`tests/test_routing.py`、`tests/test_observability.py`、`docs/project-plan.md`、`docs/phase3-plan.md`、`docs/development-log.md` | `[x]` |
 
 ---
 
@@ -150,3 +150,5 @@ Inbound POST /v1/chat/completions
 1. 原有 Phase 1 + Phase 2 全部 69 项测试 + Phase 3 新增测试在 Python 3.11 与 Python 3.13（含真实 Docker Redis）100% 通过。
 2. `docker compose config` 校验通过，本地拉起 Redis + Prometheus + Grafana 后，Grafana 面板可实时展示网关指标。
 3. 更新 [project-plan.md](file:///Users/xub233/LLMharness/docs/project-plan.md)、本计划表与 [development-log.md](file:///Users/xub233/LLMharness/docs/development-log.md)，提交并同步推送至 GitHub 与 Gitee。
+
+实现提交 `fb4087c` 已同步至 GitHub 与 Gitee，两端的 `main` 已用 `git ls-remote` 核对。
