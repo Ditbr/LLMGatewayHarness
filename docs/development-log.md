@@ -310,3 +310,5 @@
 5. 用独立 Compose 项目和回环端口执行真实 HTTP 冒烟。两种协议均返回完整 SSE，精确及语义命中、自动分级和故障切备均通过。双 Worker 共用 8 RPM，12 个同租户请求中 8 个通过、4 个返回 429。两个 Worker 都写入指标文件，首次抓取合计 20 次请求，32 条测试访问日志均可分别解析为 JSON。Prometheus 目标为 UP，Grafana 的 10 个面板共 14 条查询返回数据，Mock 活跃流回到 0。
 
 **验证。** `TEST_REDIS_URL` 指向真实 Docker Redis 7.4.12，Python 3.13.18 和 3.11.18 均为 **100 passed**。Python 3.11 使用 Redis 5.0.0、tiktoken 0.7.0、prometheus-client 0.20.0。新增 7 项压测脚本及 SSE 优化回归。Compose 配置、容器内 Prometheus 配置、Ruff 基础检查、依赖与 Git 空白检查均通过。
+
+**交付与交接。** 提交 `b2f95b0` 包含实现、真实压测报告、Docker 编排和回归测试。分别推送至 GitHub 与 Gitee，远端 `main` 核对一致。验收 Compose 服务和压测 Redis 已停止。P4-1 至 P4-4 均已完成。

@@ -13,7 +13,7 @@
 | **P4-1** | 编写可复现自动化压测套件（4 大压测场景 + RSS/FD/延迟采集） | `scripts/loadtest.py`、`tests/test_loadtest_smoke.py` | `[x]` |
 | **P4-2** | 性能剖析（`cProfile` / `tracemalloc`）与量化调优对比（含 SSE 二次解码消除） | `app/providers/`、`app/gateway_flow.py`、`app/main.py`、`docs/benchmark-report.md` | `[x]` |
 | **P4-3** | 生产级 `Dockerfile` 与 5 服务全栈 `docker-compose.yml` 一键编排与冒烟验收 | `Dockerfile`、`.dockerignore`、`docker-compose.yml`、`deploy/prometheus/` | `[x]` |
-| **P4-4** | 架构图、实测压测报告摘要入 `README.md`，全量回归并双端交付 | `README.md`、`docs/project-plan.md`、`docs/phase4-plan.md`、`docs/development-log.md` | `[ ]` |
+| **P4-4** | 架构图、实测压测报告摘要入 `README.md`，全量回归并双端交付 | `README.md`、`docs/project-plan.md`、`docs/phase4-plan.md`、`docs/development-log.md` | `[x]` |
 
 ---
 
@@ -90,3 +90,5 @@
    - 在 Python 3.13 与 Python 3.11（含真实 Docker Redis）下跑通全量 `pytest -v`（原有 93 项 + 新增压测冒烟与优化回归测试 100% 通过）；
    - 勾选 [project-plan.md](file:///Users/xub233/LLMharness/docs/project-plan.md) 与本文件全部完成项，将完整压测、调优与全栈验证过程写入 [development-log.md](file:///Users/xub233/LLMharness/docs/development-log.md)；
    - 提交并双端推送至 **GitHub (`origin`)** 与 **Gitee (`gitee`)**，用 `git ls-remote` 核对双端版本一致。
+
+实现提交 `b2f95b0` 已同步至 GitHub 和 Gitee；两端 `main` 均已通过 `git ls-remote` 核对。
