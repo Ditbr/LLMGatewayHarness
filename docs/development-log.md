@@ -265,3 +265,5 @@
 5. 分类器只统计用户消息，路由 EWMA 只采样流式首帧耗时，路由在途计数减至零为止。真实请求验证含大量推理关键词的系统提示仍将普通问候路由至小模型，并验证非流式调用不会写入首帧 EWMA。
 
 **验证。** 临时容器使用 `redis:7-alpine`，设置 `TEST_REDIS_URL` 后在 Python 3.13.18 和 3.11.18 上运行全量测试，均为 **93 passed**，包含此前 86 项与 7 项新增回归测试。Python 3.11 同时使用 Redis 客户端 5.0.0、tiktoken 0.7.0 与 prometheus-client 0.20.0。Docker Compose 配置、Prometheus 配置、Ruff 基础检查与 Git 空白检查均通过。
+
+**交付与交接。** 修复提交 `4885a60` 已推送至 GitHub 和 Gitee，通过 `git ls-remote` 核对两端 `main`。临时 Redis 容器已停止。F3-1 至 F3-6 已全部勾选，后续从 Phase 4 开始。

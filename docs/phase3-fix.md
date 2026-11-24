@@ -13,7 +13,7 @@
 | **F3-3** | **P2** | `CacheManager._use` 缺少故障代次隔离与可注入时钟，且与限流器共享 Redis 却各自独立承受一次超时惩罚 | `app/resilience/rate_limiter.py`、`app/cache/manager.py`、`app/main.py`、`tests/test_cache.py` | `[x]` |
 | **F3-4** | **P2** | 429/400/422 误计入缓存 `bypass`、缓存命中拉低上游 Provider TTFT P50、Grafana Panel 5 零命中空图 | `app/observability/metrics.py`、`app/gateway_flow.py`、`deploy/grafana/dashboards/gateway.json`、`tests/test_observability.py` | `[x]` |
 | **F3-5** | **P3** | 分类器把 `system` 消息纳入推理关键词扫描；非流式 E2E 耗时混入 `ewma_ttft`；`in_flight` 防下溢 | `app/routing/classifier.py`、`app/routing/router.py`、`app/gateway_flow.py`、`tests/test_routing.py` | `[x]` |
-| **F3-6** | **P3** | 全量复测（含真实 Redis + Python 3.11/3.13 + PromQL 校验）、更新日志并双端推送 | `docs/phase3-fix.md`、`docs/development-log.md`、`README.md` | `[ ]` |
+| **F3-6** | **P3** | 全量复测（含真实 Redis + Python 3.11/3.13 + PromQL 校验）、更新日志并双端推送 | `docs/phase3-fix.md`、`docs/development-log.md`、`README.md` | `[x]` |
 
 ---
 
@@ -123,3 +123,5 @@
 Python 3.13.18 和 Python 3.11.18 在真实 Docker Redis 7.4.12 下均通过 93 项测试。Promtool 验证 14 条看板表达式，缓存命中率在无数据、零命中及 50% 命中时分别返回 0、0、0.5。
 
 语义 Redis 索引升级到 `v2`，部署后语义缓存随请求重新填充。精确缓存继续读取原命名空间。实现与复测详情见[开发日志](development-log.md)。
+
+实现提交 `4885a60` 已推送至 GitHub 与 Gitee，两个远端的 `main` 均已用 `git ls-remote` 核对。
