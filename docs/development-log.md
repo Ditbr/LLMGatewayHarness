@@ -88,3 +88,16 @@
 **验证。** 写明执行的命令、环境和实际结果；尚未验证的部分注明原因。
 **交付与交接。** 写明已知的提交、分支、推送或部署结果，以及剩余工作和接续位置。
 ```
+
+## 2026-11-24 · 第一阶段代码审查修复
+
+按[修复清单](phase1-fix.md)复核 F1-1 至 F1-5。开始时双端 `main` 均为 `187ff22`，工作区已有 README 导航变更和修复清单。
+
+1. 将 OpenAI 兼容适配器的下游用量帧改为显式启用。参数化覆盖默认和显式关闭两种情况，验证两类适配器仍记录用量，OpenAI 请求仍向上游启用用量统计。
+2. 补齐非流式响应验证。OpenAI 复用现有响应模型，Anthropic 在转换前校验消息、内容块和用量。将非法 JSON、数组顶层和缺字段等上游响应归为带 Provider 名的 `UpstreamError(502)`。
+3. 将流式响应的标志移到 `http.response.start` 发送完成后。测试暂停 HTTP 200 响应头发送，使总时限在这个位置到期，断言客户端先收到 HTTP 504 响应头，再收到 JSON 响应体，同时确认上游响应已关闭。
+4. 在 `pyproject.toml` 中将最低版本设为 Python 3.11，覆盖当前超时处理所用的异常语义。暂存 README 导航、修复清单、实现和测试。
+
+**验证。** Python 3.13.18 上运行 `.venv/bin/pytest -v`，36 项通过。用 `uv run --no-project --python 3.11 --with-requirements requirements.txt python -m pytest -q` 在独立的 Python 3.11.18 环境中复测，36 项通过。提交前通过 `git diff --cached --check`。
+
+**交付与交接。** 修复提交为 `39f9c6e`。分别执行 `git push origin main` 和 `git push gitee main`，用 `git ls-remote` 验证两端指向该提交。勾选 F1-5 并将验收结果纳入阶段计划。下一项仍是 Phase 2 的 RPM/TPM 限流。

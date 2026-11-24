@@ -12,7 +12,7 @@
 | **F1-2** | **P2** | 非流式路径未将上游非法 JSON / Schema 校验失败归一化为 `UpstreamError(502)` | `app/providers/openai_compat.py`、`app/providers/anthropic.py`、`tests/test_adapters.py` | `[x]` |
 | **F1-3** | **P3** | `ProxyStreamResponse._proxy` 的响应头已发送标志置位略早于真实 `http.response.start` | `app/main.py`、`tests/test_e2e_streaming.py` | `[x]` |
 | **F1-4** | **P3** | Python 最低版本声明与实际 `TimeoutError` / `str.removeprefix` 语义对齐 | `pyproject.toml` | `[x]` |
-| **F1-5** | **P3** | 收尾未暂存文档改动、勾选 `P1-5` 并双端同步推送 | `README.md`、`docs/phase1-plan.md`、`docs/phase1-fix.md` | `[ ]` |
+| **F1-5** | **P3** | 收尾未暂存文档改动、勾选 `P1-5` 并双端同步推送 | `README.md`、`docs/phase1-plan.md`、`docs/phase1-fix.md` | `[x]` |
 
 ---
 
@@ -103,3 +103,5 @@
    git push origin main
    git push gitee main
    ```
+
+**验收结果。** Python 3.11.18 与 3.13.18 均通过全部 36 项测试。修复提交 `39f9c6e` 已推送到 GitHub 和 Gitee，两个远端的 `main` 均已核对。详见[开发日志](development-log.md)。
