@@ -4,10 +4,11 @@ import asyncio
 import logging
 import time
 import uuid
+from contextlib import contextmanager
 from typing import Any, AsyncIterator, Dict, List
 
 import orjson
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 logger = logging.getLogger("mock_upstream")
@@ -17,6 +18,28 @@ logging.basicConfig(
 )
 
 app = FastAPI(title="Mock LLM Upstream", version="0.1.0")
+
+
+_stats = {"active_streams": 0, "completed_streams": 0, "cancelled_streams": 0}
+
+
+@contextmanager
+def _track_stream():
+    _stats["active_streams"] += 1
+    try:
+        yield
+    except (asyncio.CancelledError, GeneratorExit):
+        _stats["cancelled_streams"] += 1
+        raise
+    else:
+        _stats["completed_streams"] += 1
+    finally:
+        _stats["active_streams"] -= 1
+
+
+@app.get("/mock/stats")
+async def stream_stats() -> Dict[str, int]:
+    return _stats.copy()
 
 
 def _parse_int_header(request: Request, name: str, default: int) -> int:
@@ -55,7 +78,8 @@ def _extract_last_user_text(messages: List[Dict[str, Any]]) -> str:
 
 
 @app.get("/healthz")
-async def healthz() -> Dict[str, str]:
+async def healthz(request: Request, response: Response) -> Dict[str, str]:
+    response.headers["X-Trace-Id"] = request.headers.get("X-Trace-Id") or uuid.uuid4().hex[:16]
     return {"status": "ok", "service": "mock_upstream"}
 
 
@@ -110,7 +134,7 @@ async def mock_openai_chat(request: Request):
 
     async def event_stream() -> AsyncIterator[bytes]:
         logger.info("[OpenAI] start stream id=%s trace_id=%s", chat_id, trace_id)
-        try:
+        with _track_stream():
             if ttft_ms:
                 await asyncio.sleep(ttft_ms / 1000.0)
 
@@ -125,9 +149,6 @@ async def mock_openai_chat(request: Request):
             yield b"data: " + orjson.dumps(first_chunk) + b"\n\n"
 
             for idx, tok in enumerate(tokens, start=1):
-                if await request.is_disconnected():
-                    logger.info("[OpenAI] client disconnected at chunk %d id=%s", idx, chat_id)
-                    return
                 if stall_after and idx == stall_after:
                     logger.info("[OpenAI] stalling for %ds at chunk %d id=%s", stall_seconds, idx, chat_id)
                     await asyncio.sleep(stall_seconds)
@@ -171,9 +192,6 @@ async def mock_openai_chat(request: Request):
 
             yield b"data: [DONE]\n\n"
             logger.info("[OpenAI] finished stream id=%s", chat_id)
-        except asyncio.CancelledError:
-            logger.info("[OpenAI] stream cancelled id=%s", chat_id)
-            raise
 
     return StreamingResponse(
         event_stream(),
@@ -190,6 +208,9 @@ async def mock_anthropic_messages(request: Request):
     status_override = _parse_int_header(request, "X-Mock-Status", 200)
     ttft_ms = _parse_int_header(request, "X-Mock-TTFT-Ms", 150)
     interval_ms = _parse_int_header(request, "X-Mock-Chunk-Interval-Ms", 60)
+
+    stall_after = _parse_int_header(request, "X-Mock-Stall-After", 0)
+    stall_seconds = _parse_int_header(request, "X-Mock-Stall-Seconds", 30)
 
     if status_override != 200:
         return JSONResponse(
@@ -220,7 +241,7 @@ async def mock_anthropic_messages(request: Request):
 
     async def event_stream() -> AsyncIterator[bytes]:
         logger.info("[Anthropic] start stream id=%s trace_id=%s", msg_id, trace_id)
-        try:
+        with _track_stream():
             if ttft_ms:
                 await asyncio.sleep(ttft_ms / 1000.0)
 
@@ -247,9 +268,8 @@ async def mock_anthropic_messages(request: Request):
             yield b"event: content_block_start\ndata: " + orjson.dumps(block_start) + b"\n\n"
 
             for idx, tok in enumerate(tokens, start=1):
-                if await request.is_disconnected():
-                    logger.info("[Anthropic] client disconnected at chunk %d id=%s", idx, msg_id)
-                    return
+                if stall_after and idx == stall_after:
+                    await asyncio.sleep(stall_seconds)
                 delta_event = {
                     "type": "content_block_delta",
                     "index": 0,
@@ -270,9 +290,6 @@ async def mock_anthropic_messages(request: Request):
             yield b"event: message_delta\ndata: " + orjson.dumps(msg_delta) + b"\n\n"
             yield b"event: message_stop\ndata: " + orjson.dumps({"type": "message_stop"}) + b"\n\n"
             logger.info("[Anthropic] finished stream id=%s", msg_id)
-        except asyncio.CancelledError:
-            logger.info("[Anthropic] stream cancelled id=%s", msg_id)
-            raise
 
     return StreamingResponse(
         event_stream(),

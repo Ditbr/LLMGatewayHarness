@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from functools import lru_cache
+
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -39,7 +41,7 @@ class Settings(BaseSettings):
     timeout_total: float = 180.0
 
     # Streaming backpressure
-    stream_queue_maxsize: int = 32
+    stream_queue_maxsize: int = Field(default=32, gt=0)
 
     # Redis (Week 2+)
     redis_url: str = "redis://127.0.0.1:6379/0"

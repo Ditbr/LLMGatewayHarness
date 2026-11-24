@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
-from typing import AsyncIterator, Dict, Optional, Union
+from contextlib import AsyncExitStack, asynccontextmanager
+from typing import AsyncGenerator, Dict, Optional, Union
 
+import anyio
 import httpx
 import orjson
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.config import Settings, get_settings
 from app.observability.context import new_trace_id, trace_id_var
-from app.providers.base import AbstractProvider, UpstreamError
+from app.providers.base import AbstractProvider, OpenedStream, UpstreamError
 from app.providers.registry import ProviderRegistry
 from app.schemas.openai import ChatCompletionRequest
 
@@ -21,8 +24,6 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
-
-_SENTINEL = object()
 
 
 @asynccontextmanager
@@ -48,9 +49,11 @@ async def lifespan(app: FastAPI):
         settings.timeout_read,
         settings.timeout_ttft,
     )
-    yield
-    await app.state.http_client.aclose()
-    logger.info("Gateway stopped and HTTPX connection pool closed.")
+    try:
+        yield
+    finally:
+        await app.state.http_client.aclose()
+        logger.info("Gateway stopped and HTTPX connection pool closed.")
 
 
 app = FastAPI(
@@ -60,16 +63,28 @@ app = FastAPI(
 )
 
 
-@app.middleware("http")
-async def trace_id_middleware(request: Request, call_next):
-    trace_id = request.headers.get("X-Trace-Id") or new_trace_id()
-    token = trace_id_var.set(trace_id)
-    try:
-        response = await call_next(request)
-        response.headers["X-Trace-Id"] = trace_id
-        return response
-    finally:
-        trace_id_var.reset(token)
+class TraceIdMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        trace_id = Headers(scope=scope).get("x-trace-id") or new_trace_id()
+        token = trace_id_var.set(trace_id)
+
+        async def send_with_trace(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["X-Trace-Id"] = trace_id
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_trace)
+        finally:
+            trace_id_var.reset(token)
+
+
+app.add_middleware(TraceIdMiddleware)
 
 
 def _extract_passthrough_headers(request: Request) -> Dict[str, str]:
@@ -81,90 +96,110 @@ def _extract_passthrough_headers(request: Request) -> Dict[str, str]:
     return forwarded
 
 
-async def _watch_disconnect(request: Request) -> None:
-    while True:
-        if await request.is_disconnected():
-            return
-        await asyncio.sleep(0.15)
+def _stream_error(exc: Exception) -> bytes:
+    error = {"message": str(exc) or type(exc).__name__, "type": type(exc).__name__}
+    return b"data: " + orjson.dumps({"error": error}) + b"\n\n"
 
 
-async def _bounded_sse_stream(
-    provider: AbstractProvider,
-    client: httpx.AsyncClient,
-    request: Request,
-    body: ChatCompletionRequest,
-    extra_headers: Dict[str, str],
-    settings: Settings,
-) -> AsyncIterator[bytes]:
-    """Stream SSE frames with bounded-queue backpressure and instant disconnect cancellation."""
-    queue: asyncio.Queue[Union[bytes, object, Exception]] = asyncio.Queue(
-        maxsize=settings.stream_queue_maxsize
-    )
+def _upstream_failure(exc: Exception) -> JSONResponse:
+    if isinstance(exc, UpstreamError):
+        return JSONResponse(
+            {"detail": {"provider": exc.provider, "message": exc.message}},
+            status_code=exc.status_code,
+        )
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
+        return JSONResponse({"detail": "Upstream request timed out"}, status_code=504)
+    return JSONResponse({"detail": f"Upstream connection error: {exc}"}, status_code=502)
 
-    async def producer() -> None:
+
+async def _bounded_sse_stream(opened: OpenedStream, maxsize: int) -> AsyncGenerator[bytes, None]:
+    queue: asyncio.Queue[Optional[Union[bytes, Exception]]] = asyncio.Queue(maxsize=maxsize)
+
+    async def produce() -> None:
         try:
-            async for frame in provider.stream_chat_completion(
-                client=client,
-                request=body,
-                extra_headers=extra_headers,
-            ):
+            async for frame in opened.frames:
                 await queue.put(frame)
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
             await queue.put(exc)
-        finally:
-            try:
-                queue.put_nowait(_SENTINEL)
-            except asyncio.QueueFull:
-                pass
+        else:
+            await queue.put(None)
 
-    producer_task = asyncio.create_task(producer())
-    disconnect_task = asyncio.create_task(_watch_disconnect(request))
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + settings.timeout_total
-
+    yield opened.first_frame
+    producer = asyncio.create_task(produce())
     try:
         while True:
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                err = {"error": {"message": "Total stream timeout exceeded", "type": "timeout"}}
-                yield b"data: " + orjson.dumps(err) + b"\n\n"
-                break
-
-            get_task = asyncio.create_task(queue.get())
-            done, _ = await asyncio.wait(
-                {get_task, disconnect_task},
-                timeout=remaining,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-
-            if not done:
-                get_task.cancel()
-                err = {"error": {"message": "Total stream timeout exceeded", "type": "timeout"}}
-                yield b"data: " + orjson.dumps(err) + b"\n\n"
-                break
-
-            if disconnect_task in done:
-                get_task.cancel()
-                logger.info("Client disconnected mid-stream [trace_id=%s]", trace_id_var.get())
-                break
-
-            item = get_task.result()
-            if item is _SENTINEL:
-                break
+            item = await queue.get()
+            if item is None:
+                return
             if isinstance(item, Exception):
-                err_msg = item.message if isinstance(item, UpstreamError) else str(item)
-                err = {"error": {"message": err_msg, "type": type(item).__name__}}
-                yield b"data: " + orjson.dumps(err) + b"\n\n"
-                break
-            yield item  # type: ignore[misc]
-    except asyncio.CancelledError:
-        raise
+                yield _stream_error(item)
+                return
+            yield item
     finally:
-        disconnect_task.cancel()
-        producer_task.cancel()
-        await asyncio.gather(producer_task, disconnect_task, return_exceptions=True)
+        producer.cancel()
+        with anyio.CancelScope(shield=True):
+            await asyncio.gather(producer, return_exceptions=True)
+
+
+class ProxyStreamResponse(Response):
+    """One ASGI disconnect listener owns cancellation from handshake to final send."""
+
+    def __init__(
+        self,
+        provider: AbstractProvider,
+        client: httpx.AsyncClient,
+        body: ChatCompletionRequest,
+        headers: Dict[str, str],
+        settings: Settings,
+    ):
+        super().__init__()
+        self.provider = provider
+        self.client = client
+        self.body_request = body
+        self.upstream_headers = headers
+        self.settings = settings
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async with anyio.create_task_group() as group:
+
+            async def watch_disconnect() -> None:
+                while (await receive())["type"] != "http.disconnect":
+                    pass
+                group.cancel_scope.cancel()
+
+            group.start_soon(watch_disconnect)
+            try:
+                await self._proxy(scope, receive, send)
+            finally:
+                group.cancel_scope.cancel()
+
+    async def _proxy(self, scope: Scope, receive: Receive, send: Send) -> None:
+        started = False
+        try:
+            with anyio.fail_after(self.settings.timeout_total):
+                async with AsyncExitStack() as cleanup:
+                    opened = await self.provider.open_stream(
+                        self.client,
+                        self.body_request,
+                        self.upstream_headers,
+                    )
+                    cleanup.push_async_callback(opened.close)
+                    frames = _bounded_sse_stream(opened, self.settings.stream_queue_maxsize)
+                    cleanup.push_async_callback(frames.aclose)
+                    response = StreamingResponse(
+                        frames,
+                        media_type="text/event-stream",
+                        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                    )
+                    started = True
+                    await response.stream_response(send)
+        except (UpstreamError, TimeoutError, httpx.RequestError) as exc:
+            if not started:
+                await _upstream_failure(exc)(scope, receive, send)
+            else:
+                # Headers have been sent. Bound the final write for a stalled reader.
+                with anyio.move_on_after(self.settings.timeout_write):
+                    await send({"type": "http.response.body", "body": _stream_error(exc)})
 
 
 @app.get("/healthz")
@@ -182,22 +217,7 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
     extra_headers = _extract_passthrough_headers(request)
 
     if body.stream:
-        return StreamingResponse(
-            _bounded_sse_stream(
-                provider=provider,
-                client=client,
-                request=request,
-                body=body,
-                extra_headers=extra_headers,
-                settings=settings,
-            ),
-            media_type="text/event-stream; charset=utf-8",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
-        )
+        return ProxyStreamResponse(provider, client, body, extra_headers, settings)
 
     try:
         result = await asyncio.wait_for(
@@ -205,14 +225,5 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
             timeout=settings.timeout_total,
         )
         return JSONResponse(content=result.model_dump(exclude_none=True))
-    except UpstreamError as exc:
-        raise HTTPException(
-            status_code=exc.status_code,
-            detail={"provider": exc.provider, "message": exc.message},
-        )
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="Upstream request timed out")
-    except httpx.TimeoutException as exc:
-        raise HTTPException(status_code=504, detail=f"Upstream network timeout: {exc}")
-    except httpx.RequestError as exc:
-        raise HTTPException(status_code=502, detail=f"Upstream connection error: {exc}")
+    except (UpstreamError, asyncio.TimeoutError, httpx.RequestError) as exc:
+        return _upstream_failure(exc)

@@ -1,18 +1,23 @@
 from __future__ import annotations
 
-import asyncio
-from typing import AsyncIterator, Dict, Optional
+from typing import AsyncGenerator, Dict, Optional
 
 import httpx
 
-from app.providers.base import AbstractProvider, UpstreamError
-from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse
+from app.providers.base import AbstractProvider, StreamStats, UpstreamError, sse_events
+from app.schemas.openai import (
+    ChatCompletionChunk,
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    Usage,
+)
 
 
 class OpenAICompatProvider(AbstractProvider):
     """Adapter for OpenAI-compatible upstreams (OpenAI, DeepSeek, local Mock)."""
 
     name = "openai_compat"
+    path = "/v1/chat/completions"
 
     def __init__(
         self,
@@ -36,7 +41,7 @@ class OpenAICompatProvider(AbstractProvider):
     def _build_payload(self, request: ChatCompletionRequest) -> Dict[str, object]:
         payload = request.model_dump(exclude_none=True)
         # Ensure streaming responses include usage statistics for TPM accounting
-        if request.stream and "stream_options" not in payload:
+        if request.stream:
             payload["stream_options"] = {"include_usage": True}
         return payload
 
@@ -46,7 +51,7 @@ class OpenAICompatProvider(AbstractProvider):
         request: ChatCompletionRequest,
         extra_headers: Optional[Dict[str, str]] = None,
     ) -> ChatCompletionResponse:
-        url = f"{self.base_url}/v1/chat/completions"
+        url = self.base_url + self.path
         resp = await client.post(
             url,
             json=self._build_payload(request),
@@ -56,32 +61,36 @@ class OpenAICompatProvider(AbstractProvider):
             raise UpstreamError(resp.status_code, resp.text, provider=self.name)
         return ChatCompletionResponse.model_validate(resp.json())
 
-    async def stream_chat_completion(
+    async def _frames(
         self,
-        client: httpx.AsyncClient,
+        response: httpx.Response,
         request: ChatCompletionRequest,
-        extra_headers: Optional[Dict[str, str]] = None,
-    ) -> AsyncIterator[bytes]:
-        url = f"{self.base_url}/v1/chat/completions"
-        req = client.build_request(
-            "POST",
-            url,
-            json=self._build_payload(request),
-            headers=self._build_headers(extra_headers),
-        )
-        # Enforce TTFT timeout on waiting for upstream response headers
-        resp = await asyncio.wait_for(client.send(req, stream=True), timeout=self.ttft_timeout)
-        try:
-            if resp.status_code != 200:
-                body = (await resp.aread()).decode("utf-8", errors="replace")
-                raise UpstreamError(resp.status_code, body, provider=self.name)
-
-            async for line in resp.aiter_lines():
-                if not line:
+        stats: StreamStats,
+    ) -> AsyncGenerator[bytes, None]:
+        include_usage = request.stream_options is None or request.stream_options.include_usage
+        started = False
+        async for field, data in sse_events(response):
+            if field == "comment":
+                if started:
+                    yield (data + "\n\n").encode()
+                continue
+            if data == "[DONE]":
+                if not started:
+                    raise UpstreamError(
+                        502, "OpenAI stream ended before the first chunk", self.name
+                    )
+                yield b"data: [DONE]\n\n"
+                return
+            event = self._event(data)
+            if not started:
+                ChatCompletionChunk.model_validate(event)
+            if not isinstance(event.get("choices"), list):
+                raise UpstreamError(502, "Missing choices in OpenAI stream", self.name)
+            if event.get("usage") is not None:
+                stats.usage = Usage.model_validate(event["usage"])
+                if not include_usage and not event["choices"]:
                     continue
-                if line.startswith("data:") or line.startswith(":"):
-                    yield f"{line}\n\n".encode("utf-8")
-        except asyncio.CancelledError:
-            raise
-        finally:
-            await resp.aclose()
+            # Prefix each line when forwarding a multi-line data field.
+            started = True
+            yield ("data: " + data.replace("\n", "\ndata: ") + "\n\n").encode()
+        raise UpstreamError(502, "OpenAI stream ended before [DONE]", self.name)

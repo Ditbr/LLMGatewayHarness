@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import asyncio
 import time
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional
 
 import httpx
 import orjson
 
-from app.providers.base import AbstractProvider, UpstreamError
+from app.providers.base import AbstractProvider, StreamStats, UpstreamError, sse_events
 from app.schemas.openai import (
     ChatCompletionChoice,
     ChatCompletionRequest,
@@ -55,7 +54,9 @@ def openai_to_anthropic_payload(request: ChatCompletionRequest) -> Dict[str, Any
     if request.top_p is not None:
         payload["top_p"] = request.top_p
     if request.stop is not None:
-        payload["stop_sequences"] = [request.stop] if isinstance(request.stop, str) else request.stop
+        payload["stop_sequences"] = (
+            [request.stop] if isinstance(request.stop, str) else request.stop
+        )
 
     return payload
 
@@ -68,6 +69,8 @@ class AnthropicProvider(AbstractProvider):
     """Adapter for Anthropic /v1/messages with OpenAI SSE state-machine conversion."""
 
     name = "anthropic"
+    path = "/v1/messages"
+    _build_payload = staticmethod(openai_to_anthropic_payload)
 
     def __init__(
         self,
@@ -97,7 +100,7 @@ class AnthropicProvider(AbstractProvider):
         request: ChatCompletionRequest,
         extra_headers: Optional[Dict[str, str]] = None,
     ) -> ChatCompletionResponse:
-        url = f"{self.base_url}/v1/messages"
+        url = self.base_url + self.path
         resp = await client.post(
             url,
             json=openai_to_anthropic_payload(request),
@@ -134,124 +137,71 @@ class AnthropicProvider(AbstractProvider):
             ),
         )
 
-    async def stream_chat_completion(
+    async def _frames(
         self,
-        client: httpx.AsyncClient,
+        response: httpx.Response,
         request: ChatCompletionRequest,
-        extra_headers: Optional[Dict[str, str]] = None,
-    ) -> AsyncIterator[bytes]:
-        url = f"{self.base_url}/v1/messages"
-        req = client.build_request(
-            "POST",
-            url,
-            json=openai_to_anthropic_payload(request),
-            headers=self._build_headers(extra_headers),
-        )
-        resp = await asyncio.wait_for(client.send(req, stream=True), timeout=self.ttft_timeout)
-        try:
-            if resp.status_code != 200:
-                body = (await resp.aread()).decode("utf-8", errors="replace")
-                raise UpstreamError(resp.status_code, body, provider=self.name)
+        stats: StreamStats,
+    ) -> AsyncGenerator[bytes, None]:
+        created = int(time.time())
+        msg_id = f"chatcmpl-{created}"
+        model_name = request.model
+        input_tokens = output_tokens = 0
 
-            created = int(time.time())
-            msg_id = f"chatcmpl-{created}"
-            model_name = request.model
-            input_tokens = 0
-            output_tokens = 0
-            include_usage = bool(request.stream_options and request.stream_options.include_usage)
+        def chunk(choices: List[Dict[str, Any]], usage: Optional[Usage] = None) -> bytes:
+            return _sse_frame(
+                {
+                    "id": msg_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model_name,
+                    "choices": choices,
+                    "usage": usage.model_dump() if usage is not None else None,
+                }
+            )
 
-            async for line in resp.aiter_lines():
-                if not line or not line.startswith("data:"):
+        started = False
+        async for field, data in sse_events(response):
+            if field == "comment":
+                continue
+            event = self._event(data)
+            event_type = event.get("type")
+            finish_reason = None
+            if not started and event_type in {
+                "content_block_delta",
+                "message_delta",
+                "message_stop",
+            }:
+                raise UpstreamError(502, "Missing Anthropic message_start", self.name)
+            if event_type == "message_start":
+                started = True
+                message = event["message"]
+                msg_id = message.get("id", msg_id)
+                model_name = message.get("model", model_name)
+                usage = message.get("usage") or {}
+                input_tokens = int(usage.get("input_tokens", 0))
+                output_tokens = int(usage.get("output_tokens", 0))
+                delta = {"role": "assistant", "content": ""}
+            elif event_type == "content_block_delta":
+                block = event["delta"]
+                if block.get("type") != "text_delta":
                     continue
-                raw_json = line[len("data:") :].strip()
-                if not raw_json:
-                    continue
-                event = orjson.loads(raw_json)
-                event_type = event.get("type")
-
-                if event_type == "message_start":
-                    message = event.get("message") or {}
-                    msg_id = message.get("id", msg_id)
-                    model_name = message.get("model", model_name)
-                    usage = message.get("usage") or {}
-                    input_tokens = int(usage.get("input_tokens", 0))
-                    yield _sse_frame(
-                        {
-                            "id": msg_id,
-                            "object": "chat.completion.chunk",
-                            "created": created,
-                            "model": model_name,
-                            "choices": [
-                                {
-                                    "index": 0,
-                                    "delta": {"role": "assistant", "content": ""},
-                                    "finish_reason": None,
-                                }
-                            ],
-                            "usage": None,
-                        }
-                    )
-                elif event_type == "content_block_delta":
-                    delta = event.get("delta") or {}
-                    if delta.get("type") == "text_delta":
-                        text = delta.get("text", "")
-                        yield _sse_frame(
-                            {
-                                "id": msg_id,
-                                "object": "chat.completion.chunk",
-                                "created": created,
-                                "model": model_name,
-                                "choices": [
-                                    {
-                                        "index": 0,
-                                        "delta": {"content": text},
-                                        "finish_reason": None,
-                                    }
-                                ],
-                                "usage": None,
-                            }
-                        )
-                elif event_type == "message_delta":
-                    delta = event.get("delta") or {}
-                    usage = event.get("usage") or {}
-                    if "output_tokens" in usage:
-                        output_tokens = int(usage["output_tokens"])
-                    finish_reason = map_stop_reason(delta.get("stop_reason"))
-                    yield _sse_frame(
-                        {
-                            "id": msg_id,
-                            "object": "chat.completion.chunk",
-                            "created": created,
-                            "model": model_name,
-                            "choices": [
-                                {
-                                    "index": 0,
-                                    "delta": {},
-                                    "finish_reason": finish_reason,
-                                }
-                            ],
-                            "usage": None,
-                        }
-                    )
-                elif event_type == "message_stop":
-                    if include_usage:
-                        yield _sse_frame(
-                            {
-                                "id": msg_id,
-                                "object": "chat.completion.chunk",
-                                "created": created,
-                                "model": model_name,
-                                "choices": [],
-                                "usage": {
-                                    "prompt_tokens": input_tokens,
-                                    "completion_tokens": output_tokens,
-                                    "total_tokens": input_tokens + output_tokens,
-                                },
-                            }
-                        )
-                    yield b"data: [DONE]\n\n"
-                    return
-        except asyncio.CancelledError:
-            raise
-        finally:
-            await resp.aclose()
+                delta = {"content": block["text"]}
+            elif event_type == "message_delta":
+                output_tokens = int((event.get("usage") or {}).get("output_tokens", output_tokens))
+                finish_reason = map_stop_reason(event["delta"].get("stop_reason"))
+                stats.usage = Usage(
+                    prompt_tokens=input_tokens,
+                    completion_tokens=output_tokens,
+                    total_tokens=input_tokens + output_tokens,
+                )
+                delta = {}
+            elif event_type == "message_stop":
+                if request.stream_options and request.stream_options.include_usage:
+                    yield chunk([], stats.usage)
+                yield b"data: [DONE]\n\n"
+                return
+            else:
+                continue
+            yield chunk([{"index": 0, "delta": delta, "finish_reason": finish_reason}])
+        raise UpstreamError(502, "Anthropic stream ended before message_stop", self.name)
