@@ -1,0 +1,370 @@
+{
+  "uid": "llm-gateway",
+  "title": "LLM Gateway",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Gateway QPS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gateway-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(llm_gateway_requests_total[1m]))",
+          "legendFormat": "Requests",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Client and SSE error rate",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gateway-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "(sum(rate(llm_gateway_errors_total[1m])) or vector(0)) / clamp_min(sum(rate(llm_gateway_requests_total[1m])), 0.001)",
+          "legendFormat": "Errors",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Time to first output",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gateway-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.5, sum by (le, provider) (rate(llm_gateway_ttft_seconds_bucket[1m])))",
+          "legendFormat": "{{provider}} P50",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, provider) (rate(llm_gateway_ttft_seconds_bucket[1m])))",
+          "legendFormat": "{{provider}} P95",
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le, provider) (rate(llm_gateway_ttft_seconds_bucket[1m])))",
+          "legendFormat": "{{provider}} P99",
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Time per output chunk",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gateway-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.5, sum by (le, provider) (rate(llm_gateway_tpot_seconds_bucket[1m])))",
+          "legendFormat": "{{provider}} P50",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, provider) (rate(llm_gateway_tpot_seconds_bucket[1m])))",
+          "legendFormat": "{{provider}} P95",
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le, provider) (rate(llm_gateway_tpot_seconds_bucket[1m])))",
+          "legendFormat": "{{provider}} P99",
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Cache hit rate",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gateway-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(llm_gateway_cache_events_total{result=\"hit\"}[1m])) / clamp_min(sum(rate(llm_gateway_cache_events_total{layer=\"exact\"}[1m])), 0.001)",
+          "legendFormat": "Hit rate",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Model route share by tier",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gateway-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum by (route_tier, model) (rate(llm_gateway_requests_total[1m])) / ignoring(route_tier, model) group_left clamp_min(sum(rate(llm_gateway_requests_total[1m])), 0.001)",
+          "legendFormat": "{{route_tier}} \u00b7 {{model}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Provider circuit state (0 closed, 1 half-open, 2 open)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gateway-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "llm_gateway_circuit_breaker_state",
+          "legendFormat": "{{provider}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Token usage and savings",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gateway-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum by (type) (llm_gateway_tokens_total)",
+          "legendFormat": "{{type}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Estimated spend and savings",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gateway-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum by (kind) (llm_gateway_estimated_cost_usd_total)",
+          "legendFormat": "{{kind}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "In-flight upstream requests",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gateway-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum by (provider) (llm_gateway_in_flight_requests)",
+          "legendFormat": "{{provider}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gateway-prometheus"
+          }
+        }
+      ]
+    }
+  ]
+}

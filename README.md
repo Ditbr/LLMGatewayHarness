@@ -9,6 +9,7 @@
 - [Phase 1 Code Review 修复清单（F1-1 ~ F1-5）](docs/phase1-fix.md)
 - [Phase 2 详细工程计划表（P2-1 ~ P2-5 限流、熔断与故障转移）](docs/phase2-plan.md)
 - [Phase 2 Code Review 修复清单（F2-1 ~ F2-5）](docs/phase2-fix.md)
+- [Phase 3 详细工程计划表（P3-1 ~ P3-5 缓存、智能路由与可观测性）](docs/phase3-plan.md)
 - [4 周开发计划表与每周后端知识大纲](docs/study-plan.md)
 - [项目开发计划与学习指南](docs/learning-guide.md)
 - [Week 1 深度学习手册（Markdown）](docs/week1-handbook.md)
@@ -89,3 +90,10 @@ TEST_REDIS_URL=redis://127.0.0.1:6379/0 .venv/bin/pytest -v
 网关默认使用 Redis 实施每租户的 RPM 和 TPM 限额。Redis 不可达时，网关切换到进程内限流。默认冷却 5 秒后只发起一次恢复探测，探测成功后新请求自动切回 Redis。用 `RATE_LIMIT_BACKEND=memory` 可以直接启动单机模式。单次请求的预扣超过 TPM 桶容量时，网关返回 HTTP 400。临时额度不足时返回 HTTP 429，并附 `Retry-After`。阈值、重试次数和备选模型见 [.env.example](.env.example)。
 
 Token 估算使用本地缓存的 `cl100k_base` 编码表。缓存缺失时，网关按 UTF-8 字节估算。需要预热编码表时，可在联网环境中执行 `.venv/bin/python -c 'import tiktoken; tiktoken.get_encoding("cl100k_base")'`。
+
+## Phase 3 缓存、路由与观测
+
+- `temperature: 0` 默认可缓存。可用 `X-Cache-Control: force` 显式开启，或用 `bypass` 跳过。精确缓存按租户、路由模型、消息和生成参数隔离。语义缓存只匹配单轮文本问答，并限制在同一系统提示和生成参数内。默认编码器使用离线字符与词特征，适合相近措辞匹配；可用 `CACHE_EMBEDDING_BACKEND=openai` 接入配置的 Embedding 模型。
+- 将 `model` 设为 `auto` 或 `router:auto` 启用复杂度分级和动态选路。用 `ROUTER_SMALL_ALTERNATIVES` 和 `ROUTER_LARGE_ALTERNATIVES` 配置同等级模型，例如 JSON 数组 `["claude-peer"]`。查看 `X-Cache`、`X-Route-Tier` 和 `X-Routed-Model` 了解请求结果。
+- 在已有 Mock 运行时，用 `.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000` 启动网关，使 Prometheus 容器可抓取指标。然后运行 `docker compose up -d --wait`，打开 [本地 Grafana 看板](http://localhost:3000/d/llm-gateway)（默认 `admin` / `admin`）或 [Prometheus](http://localhost:9090)。网关在容器网络中运行时，可用 `PROMETHEUS_CONFIG_FILE` 指定使用服务名的抓取配置。
+- `METRICS_MODEL_PRICES` 接受模型到 `[输入单价, 输出单价]` 的 JSON 映射，单位为美元每百万 Token。未定价模型仍会统计 Token，费用估算按零计算。请求日志包含原始模型名，Prometheus 将未配置模型归入 `other`，以限制标签数量。

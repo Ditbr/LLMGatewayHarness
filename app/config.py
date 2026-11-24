@@ -65,6 +65,31 @@ class Settings(BaseSettings):
     fallback_anthropic_model: str = "claude-sonnet-4-6"
     fallback_openai_model: str = "gpt-4o-mini"
 
+    cache_enabled: bool = True
+    cache_backend: Literal["redis", "memory"] = "redis"
+    exact_cache_ttl_seconds: int = Field(default=300, gt=0)
+    exact_cache_max_entries: int = Field(default=1000, gt=0)
+    semantic_cache_enabled: bool = True
+    semantic_cache_threshold: float = Field(default=0.90, ge=0, le=1)
+    semantic_cache_ttl_seconds: int = Field(default=300, gt=0)
+    semantic_cache_max_entries: int = Field(default=500, gt=0)
+    cache_replay_chunk_size: int = Field(default=12, gt=0)
+    cache_embedding_backend: Literal["hashing", "openai"] = "hashing"
+    cache_embedding_model: str = "text-embedding-3-small"
+
+    router_small_model: str = "gpt-4o-mini"
+    router_large_model: str = "claude-sonnet-4-6"
+    router_small_alternatives: list[str] = Field(default_factory=list)
+    router_large_alternatives: list[str] = Field(default_factory=list)
+    router_complex_char_threshold: int = Field(default=300, gt=0)
+    router_ewma_alpha: float = Field(default=0.3, gt=0, le=1)
+    router_inflight_weight: float = Field(default=0.2, ge=0)
+
+    metrics_enabled: bool = True
+    log_json_enabled: bool = True
+    # Input and output USD per million tokens, keyed by model.
+    metrics_model_prices: dict[str, tuple[float, float]] = Field(default_factory=dict)
+
     # Redis
     redis_url: str = "redis://127.0.0.1:6379/0"
 

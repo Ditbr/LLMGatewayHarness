@@ -63,6 +63,14 @@ class CircuitBreaker:
         elif state == CircuitState.CLOSED:
             self._buckets = [_WindowBucket() for _ in self._buckets]
 
+    @property
+    def available(self) -> bool:
+        if self.state == CircuitState.OPEN:
+            return self._clock() - self._opened_at >= self._cooldown
+        return self.state == CircuitState.CLOSED or (
+            not self._probe_succeeded and len(self._probes) < self._max_probes
+        )
+
     def allow_request(self) -> CircuitPermit:
         if self.state == CircuitState.OPEN:
             if self._clock() - self._opened_at < self._cooldown:

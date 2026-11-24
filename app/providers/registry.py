@@ -37,6 +37,9 @@ class ProviderRegistry:
             return self._anthropic
         return self._openai
 
+    def target(self, model: str) -> RouteTarget:
+        return RouteTarget(self.resolve(model), model)
+
     def resolve_chain(self, model: str) -> list[RouteTarget]:
         primary = self.resolve(model)
         targets = [RouteTarget(primary, model)]

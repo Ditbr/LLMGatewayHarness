@@ -172,3 +172,55 @@
 **验证。** 用临时 Docker Redis 7.4.12，设置 `TEST_REDIS_URL` 后在 Python 3.13.18 和 3.11.18 上分别运行全量测试，均为 **69 passed**，包含 62 项既有测试与 7 项新增回归测试。Python 3.11 同时使用依赖下限 Redis 客户端 5.0.0 和 tiktoken 0.7.0。Ruff 基础检查、`pip check` 与 `git diff --check` 均通过。
 
 **交付与交接。** 修复提交 `1a75ac1` 已推送至 GitHub 和 Gitee，使用 `git ls-remote` 核实两端指向该提交。临时 Redis 容器已停止，F2-1 至 F2-5 已全部勾选。下一项为 Phase 3。
+
+
+## 2026-11-24 · 整体进展复核（Phase 1 & Phase 2 收官验收）
+
+**目标与起点。** 基于双端已同步的 `6696afd`，复核 [Phase 2 修复清单](phase2-fix.md)（`F2-1` 至 `F2-5`）的落地质量及全项目当前进度。
+
+1. 核对提交 `1a75ac1` 对 `app/main.py`、`app/resilience/rate_limiter.py`、`app/resilience/circuit_breaker.py`、`app/resilience/gateway.py`、`app/config.py` 及 `tests/test_resilience.py` 的改动，确认所有 4 项审查问题均已高质量关闭，未发现新的逻辑缺陷或竞态问题：
+   - `F2-1`：流式总超时已回填 `stream_error` 并正确触发熔断（已覆盖关闭态与半开态回归测试）；
+   - `F2-2`：`FailOpenRateLimiter` 引入冷却窗口、单探针并发锁与故障代次（`_outage`）隔离，兼顾防惊群与防旧请求误续期；
+   - `F2-3`：单请求超 TPM 桶容量在扣减前直接返回 HTTP 400（无 `Retry-After`、不创建桶、不访上游）；
+   - `F2-4`：`CircuitPermit` 采用对象身份集合（`eq=False`）防重复释放串槽，`observe_frame` 兼容 `"choices": null`。
+2. 核对 [项目总计划](project-plan.md)，确认 Phase 1 与 Phase 2 全部子项均已勾选交付，Phase 4 压测项已补充 `observe_frame` 二次解码开销测量。
+
+**验证。** 在本机 `.venv`（Python 3.13.18，未设置 `TEST_REDIS_URL`）运行 `.venv/bin/pytest -v`，结果为 **67 passed, 2 skipped in 19.90s**；结合上一条交接记录中带 Docker Redis 的 Python 3.11/3.13 **69/69** 全通结果，Phase 1 + Phase 2 达到可稳定冻结交付状态。
+**交付与交接。** 本次仅复核并追加开发日志（未改动业务代码，日志更新尚未提交）。项目整体已完成 2/4 阶段，下一项为编写并推进 **Phase 3（精确/语义缓存、智能路由与 Prometheus/Grafana 可观测性）** 详细计划。
+
+
+## 2026-11-24 · 编写第三阶段详细工程计划
+
+**目标与起点。** 基于 Phase 1 & Phase 2 冻结基线（`6696afd`，双端同步），编写 [Phase 3 详细工程计划表](phase3-plan.md)，覆盖多级缓存、智能路由与可观测性三支柱。
+
+1. 新建 [docs/phase3-plan.md](phase3-plan.md)（拆解为 `P3-1` 至 `P3-5`），重点明确以下架构与兼容边界：
+   - **缓存准入与既有测试兼容**：默认仅对确定性请求（`temperature == 0`）或显式 `X-Cache-Control: force` 启用缓存，并支持 `bypass`；缓存命中后将 TPM 实际消耗记为 `0`（保留 RPM 防刷、退还 TPM 预扣），且流式请求仅在完整收到 `[DONE]` 无错误时回写缓存。
+   - **离线安全 Semantic Cache**：抽象 `EmbeddingProvider` 接口，内置零下载的 `HashingNGramEmbedder`（支持离线单测与毫秒级计算），同时预留 `OpenAIEmbeddingProvider`；强制单轮准入并按 `(model, system_hash)` 分区防止多轮上下文污染；兼容标准 `redis:7-alpine` 并支持 Fail-Open。
+   - **两级智能路由**：`model="auto"` 触发轻量启发式复杂度分级（`simple` / `complex`），显式模型名保持原语义；动态选路综合熔断状态、Least-Inflight 与 EWMA TTFT 输出有序候选链接入 `call_upstream()`。
+   - **可观测性三支柱**：单行结构化 JSON 访问日志、独立 `CollectorRegistry` 的 Prometheus `/metrics`（含 TTFT / TPOT 分桶 Histogram、缓存命中率、Token 与估算节省费用、熔断状态 Gauge），以及 `docker-compose.yml` 编排 Prometheus + 自动配置 Grafana 看板。
+2. 在 [README](../README.md) 文档导航中补充 Phase 3 计划表入口。
+
+**验证。** 仅新增与更新规划文档，未修改业务代码。
+**交付与交接。** `docs/phase3-plan.md`、`README.md` 与本日志已更新在本地工作区，尚未提交或推送。下一步可按 `P3-1 → P3-5` 启动第三阶段编码实现。
+
+## 2026-11-24 · 第三阶段开工前核对
+
+**目标与起点。** 收到按 `phase3-fix` 继续下一阶段的指示。检查工作区（含未跟踪文件）、本地 Git 历史和两端分支。工作区已有 [第三阶段详细计划](phase3-plan.md)，GitHub 与 Gitee 的 `main` 均为 `6696afd`。检查范围内没有 `phase3-fix` 文件。
+
+**验证。** Python 3.13.18 下用 `.venv/bin/pytest -q` 验证基线，67 项通过，2 项真实 Redis 测试按条件跳过。随后用临时 Docker Redis 设置 `TEST_REDIS_URL` 重跑同一套测试，69 项全部通过。测试结束后已关闭临时容器。
+
+**交付与交接。** 等待确认按现有第三阶段计划实施，或提供独立修复清单。此次工作更新开发日志，代码仍处于第二阶段交付版本。
+
+## 2026-11-24 · 第三阶段实现与验收
+
+**目标与起点。** 用户确认按 [第三阶段计划](phase3-plan.md) 实施。起始提交为 `6696afd`，真实 Redis 下已有 69 项回归通过，工作区已有第三阶段计划和 README 导航。
+
+1. 在网关生命周期内共享 Redis 客户端，接入精确缓存和语义缓存。精确键使用规范化请求的 SHA-256，含租户与路由模型，内存使用有限 LRU，写入 TTL 加抖动。语义检索限单轮文本，分区加入租户、系统提示、路由模型、编码器和采样参数。默认使用离线 n-gram，外部 Embedding 可选，故障时仍可精确缓存或回源。
+2. 流式命中按字符分块回放，按请求选项发用量帧，且完整发送 `[DONE]`。RPM 继续计数，命中时 TPM 实际消耗置零。流式回写限制聚合大小，只有正常输出完成才写入，断连、错误与切备响应不会写入原模型键。
+3. `auto` / `router:auto` 用提示词特征分级，同级配置候选按在途请求和 EWMA 首帧耗时选路，并读取熔断器的可用状态。显式模型继续使用原候选链。HTTP 返回缓存状态、路由等级及实际目标模型。
+4. 接入独立 Prometheus 注册表和 JSON 访问日志，覆盖正常完成、命中、错误及断连。TPOT 按实际发送的文本块间隔估算。费用由 `METRICS_MODEL_PRICES` 提供，未定价模型按零统计费用。编排 Prometheus 与 Grafana，预配置 10 个面板。
+5. 首次回归发现流式捕获调用了尚未接入的 `Reservation.observe_event()`，导致启用限流的流式请求中断。将 SSE 解码提取为共享入口，流式捕获解析一次后同时更新观测和 TPM，原有流式行为复测通过。
+
+**验证。** 以 Docker Compose 启动 Redis、Prometheus 和 Grafana。设置 `TEST_REDIS_URL` 后，Python 3.13.18 和 Python 3.11.18 均通过 **86 项**测试，其中 69 项为前两阶段回归，17 项为本阶段新增。Python 3.11 同时使用 Redis 5.0.0、tiktoken 0.7.0 和 prometheus-client 0.20.0。执行 `docker compose config --quiet`、容器内 `promtool check config`、Ruff 基础检查和 `git diff --check`。
+
+**现场联调。** 通过 Uvicorn 启动网关和 Mock，连续发送相同的 `model=auto` 流式请求，确认从 MISS 转为 HIT-EXACT。Prometheus 目标为 UP，QPS 查询获得正值。通过 Grafana 数据源代理执行看板的 14 条 PromQL，全部返回数据，10 个面板已由配置自动加载。确认网关控制台输出可独立解析的 JSON 访问日志。测试使用本地 Mock 和固定示例费率。

@@ -36,11 +36,11 @@ class Reservation:
     actual_tokens: int | None = None
 
     def observe_frame(self, frame: bytes) -> None:
-        if not frame.startswith(b"data: ") or frame == b"data: [DONE]\n\n":
-            return
-        event = orjson.loads(
-            b"\n".join(line[6:] for line in frame.split(b"\n") if line.startswith(b"data: "))
-        )
+        event = parse_sse_data(frame)
+        if event is not None:
+            self.observe_event(event)
+
+    def observe_event(self, event: dict) -> None:
         for choice in event.get("choices") or []:
             if isinstance(choice, dict) and isinstance(choice.get("delta"), dict):
                 content = choice["delta"].get("content")
@@ -81,7 +81,7 @@ class GatewayResilience:
     ) -> Reservation | None:
         if self.limiter is None:
             return None
-        key = _tenant_key(headers)
+        key = tenant_key(headers)
         reservation = Reservation(await self.counter.prompt(request))
         reserved = reservation.prompt_tokens + (
             request.max_tokens or self.settings.rate_limit_default_max_tokens
@@ -119,7 +119,18 @@ class GatewayResilience:
             reservation.actual_tokens = reservation.prompt_tokens + output
 
 
-def _tenant_key(headers: Headers) -> str:
+def parse_sse_data(frame: bytes) -> dict | None:
+    if not frame.startswith(b"data: ") or frame == b"data: [DONE]\n\n":
+        return None
+    payload = b"\n".join(line[6:] for line in frame.split(b"\n") if line.startswith(b"data: "))
+    try:
+        value = orjson.loads(payload)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def tenant_key(headers: Headers) -> str:
     if api_key := headers.get("x-api-key", "").strip():
         identity = api_key
     else:

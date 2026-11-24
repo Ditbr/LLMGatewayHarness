@@ -78,25 +78,25 @@ Client (OpenAI SDK / curl)
 
 ## Phase 3：降本增效——多级缓存、智能路由与可观测性（Week 3）
 
-**目标**：体现 AI Gateway 区别于通用反向代理的业务降本能力与生产级监控体系。
+**目标**：体现 AI Gateway 区别于通用反向代理的业务降本能力与网关监控体系。
 
-- [ ] **P3-1 精确缓存（`app/cache/exact_cache.py`）**
-  - [ ] 对规范化请求（Model + Messages + 参数）做 SHA-256 Hash 存入 Redis
-  - [ ] 严格界定可缓存条件（`temperature == 0` 或显式开启缓存，跳过含随机性/Tool Call 请求）
-  - [ ] 支持缓存命中后的非流式直返与**模拟 SSE 流式回放**
-- [ ] **P3-2 语义缓存（`app/cache/semantic_cache.py`）**
-  - [ ] 接入轻量 Embedding（支持本地轻量模型或 Mock/API Embedding）+ 向量相似度检索（余弦相似度 + 可配置阈值如 `0.92`）
-  - [ ] 解决多轮对话上下文污染（结合对话历史摘要或仅对单轮独立问答启用语义命中）
-  - [ ] 流式透传时边转发边聚合完整文本，流正常结束后异步回写缓存
-- [ ] **P3-3 智能路由（`app/routing/router.py`）**
-  - [ ] **分级降本路由**：基于 Prompt 长度、代码/推理特征规则或轻量分类器打分，将简单请求路由至低成本小模型，复杂推理路由至强模型
-  - [ ] **动态负载均衡**：实现 Least-Inflight（最小在途请求数）与基于实时 TTFT 的 **EWMA（指数加权移动平均）** 动态选路，联动 Phase 2 熔断器剔除不健康节点
-- [ ] **P3-4 可观测性三支柱（`app/observability/` + `docker-compose.yml`）**
-  - [ ] 结构化 JSON 日志（自动附带 `trace_id`、provider、model、ttft_ms、tokens、cache_hit）
-  - [ ] 暴露 Prometheus `/metrics`：QPS Counter、TTFT/TPOT Histogram（合理分桶算 P50/P95/P99）、在途连接 Gauge、熔断状态、缓存命中率、Token 消耗与估算节省费用
-  - [ ] 在 `docker-compose.yml` 中编排 Prometheus + Grafana 并提供开箱即用 Dashboard 配置
+- [x] **P3-1 精确缓存（`app/cache/exact_cache.py`）**
+  - [x] 对规范化请求（Model + Messages + 参数）做 SHA-256 Hash 存入 Redis
+  - [x] 严格界定可缓存条件（`temperature == 0` 或显式开启缓存，跳过含随机性/Tool Call 请求）
+  - [x] 支持缓存命中后的非流式直返与**模拟 SSE 流式回放**
+- [x] **P3-2 语义缓存（`app/cache/semantic_cache.py`）**
+  - [x] 接入轻量 Embedding（支持本地轻量模型或 Mock/API Embedding）+ 向量相似度检索（余弦相似度 + 可配置阈值如 `0.92`）
+  - [x] 通过单轮准入、租户和系统提示隔离保护语义缓存
+  - [x] 流式透传时边转发边聚合完整文本，流正常结束后异步回写缓存
+- [x] **P3-3 智能路由（`app/routing/router.py`）**
+  - [x] **分级降本路由**：基于 Prompt 长度、代码/推理特征规则或轻量分类器打分，将简单请求路由至低成本小模型，复杂推理路由至强模型
+  - [x] **动态负载均衡**：实现 Least-Inflight（最小在途请求数）与基于实时 TTFT 的 **EWMA（指数加权移动平均）** 动态选路，联动 Phase 2 熔断器剔除不健康节点
+- [x] **P3-4 可观测性三支柱（`app/observability/` + `docker-compose.yml`）**
+  - [x] 结构化 JSON 日志（自动附带 `trace_id`、provider、model、ttft_ms、tokens、cache_hit）
+  - [x] 暴露 Prometheus `/metrics`：QPS Counter、TTFT/TPOT Histogram（合理分桶算 P50/P95/P99）、在途连接 Gauge、熔断状态、缓存命中率、Token 消耗与估算节省费用
+  - [x] 在 `docker-compose.yml` 中编排 Prometheus + Grafana 并提供开箱即用 Dashboard 配置
 
-**Phase 3 验收里程碑**：Grafana 面板实时展示不同模型路由占比、TTFT P99 分布、缓存命中率与 Token 成本节省曲线。
+**Phase 3 验收结果。** 实际启动 Docker Redis、Prometheus 和 Grafana。Prometheus 网关目标为 UP，预配置的 10 个 Grafana 面板共 14 条查询均返回实时数据。详见 [Phase 3 实施计划](phase3-plan.md)。
 
 ---
 
