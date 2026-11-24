@@ -21,12 +21,12 @@ from app.observability.context import new_trace_id, trace_id_var
 from app.providers.base import AbstractProvider, OpenedStream, UpstreamError
 from app.providers.registry import ProviderRegistry
 from app.resilience.circuit_breaker import CircuitOpenError
-from app.resilience.gateway import GatewayResilience, RateLimitExceeded
+from app.resilience.gateway import GatewayResilience, RateLimitExceeded, TokenBudgetExceeded
 from app.resilience.rate_limiter import FailOpenRateLimiter, MemoryRateLimiter, RedisRateLimiter
 from app.resilience.retry import UPSTREAM_ERRORS, call_upstream, counts_as_failure
 from app.schemas.openai import ChatCompletionRequest
 
-GATEWAY_ERRORS = UPSTREAM_ERRORS + (RateLimitExceeded, CircuitOpenError)
+GATEWAY_ERRORS = UPSTREAM_ERRORS + (RateLimitExceeded, TokenBudgetExceeded, CircuitOpenError)
 
 logger = logging.getLogger("llm_gateway")
 logging.basicConfig(
@@ -71,6 +71,7 @@ async def lifespan(app: FastAPI):
                 limiter = FailOpenRateLimiter(
                     RedisRateLimiter(redis, settings.rate_limit_rpm, settings.rate_limit_tpm),
                     memory,
+                    cooldown_seconds=settings.redis_degrade_cooldown_seconds,
                 )
         app.state.resilience = GatewayResilience(settings, registry, limiter)
         yield
@@ -138,6 +139,8 @@ async def _cancel_on_disconnect(receive: Receive):
 
 
 def _upstream_failure(exc: Exception) -> JSONResponse:
+    if isinstance(exc, TokenBudgetExceeded):
+        return JSONResponse({"detail": str(exc)}, status_code=400)
     if isinstance(exc, RateLimitExceeded):
         return JSONResponse(
             {"detail": "Rate limit exceeded"},
@@ -289,6 +292,8 @@ class ProxyStreamResponse(Response):
                         breaker.record_success(permit)
                         permit = None
         except GATEWAY_ERRORS as exc:
+            if permit is not None and stream_error is None:
+                stream_error = exc
             if not headers_sent:
                 await _upstream_failure(exc)(scope, receive, send)
             else:

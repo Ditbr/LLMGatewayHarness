@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     rate_limit_tpm: int = Field(default=100_000, gt=0)
     rate_limit_default_max_tokens: int = Field(default=512, gt=0)
     redis_timeout: float = Field(default=0.25, gt=0)
+    redis_degrade_cooldown_seconds: float = Field(default=5.0, ge=0)
 
     cb_window_seconds: float = Field(default=30.0, gt=0)
     cb_min_requests: int = Field(default=5, gt=0)

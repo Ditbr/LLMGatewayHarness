@@ -17,6 +17,7 @@ from app.config import Settings
 from app.providers.base import UpstreamError
 from app.providers.registry import ProviderRegistry
 from app.resilience.circuit_breaker import CircuitBreaker, CircuitOpenError, CircuitState
+from app.resilience.gateway import Reservation
 from app.resilience.rate_limiter import FailOpenRateLimiter, MemoryRateLimiter, RedisRateLimiter
 from app.resilience.retry import RetryPolicy, call_upstream
 from app.resilience.token_counter import estimate_bytes
@@ -49,6 +50,7 @@ async def check_atomic_limit(first, second):
     assert accepted.allowed and accepted.remaining_rpm == 1
     too_large = await first.acquire(key, 61)
     assert not too_large.allowed and too_large.remaining_rpm == 1
+    assert too_large.retry_after == 0
     await first.reconcile(key, reserved_tokens=10, actual_tokens=20)
     assert not (await second.acquire(key, 1)).allowed
     key = uuid4().hex
@@ -93,7 +95,7 @@ async def test_fail_open_pins_reservation_across_redis_recovery():
 
     primary = RecoverableLimiter(10, 50, clock=lambda: 0.0)
     fallback = MemoryRateLimiter(10, 50, clock=lambda: 0.0)
-    limiter = FailOpenRateLimiter(primary, fallback)
+    limiter = FailOpenRateLimiter(primary, fallback, cooldown_seconds=0)
     degraded = await limiter.acquire("tenant", 40)
     assert degraded.allowed and degraded.backend is fallback
     primary.available = True
@@ -484,3 +486,125 @@ async def test_all_circuits_open_returns_503_without_upstream_call(gateway):
         assert response.status_code == 503
         assert response.json()["detail"] == "No upstream route is currently available"
         assert len(calls) == 2
+
+
+@pytest.mark.parametrize("half_open", [False, True])
+async def test_stream_total_timeout_opens_circuit(gateway, half_open):
+    async with gateway(
+        cb_min_requests=1,
+        cb_cooldown_seconds=0,
+        timeout_total=0.35,
+        timeout_read=0.5,
+    ) as (client, _, calls):
+        breaker = main.app.state.resilience.breakers["openai_compat"]
+        if half_open:
+            breaker.record_failure(breaker.allow_request())
+            assert breaker.state == CircuitState.OPEN
+
+        async with client.stream(
+            "POST",
+            ENDPOINT,
+            json=payload("gpt-4o-mini", True),
+            headers={"X-Mock-Chunk-Interval-Ms": "100"},
+        ) as response:
+            assert response.status_code == 200
+            frames = events(response)
+            assert (await anext(frames))["choices"][0]["delta"]["role"] == "assistant"
+            assert breaker.state == (CircuitState.HALF_OPEN if half_open else CircuitState.CLOSED)
+            rest = [frame async for frame in frames]
+
+        assert rest[-1]["error"]["type"] == "TimeoutError"
+        assert breaker.state == CircuitState.OPEN
+        assert calls == [("openai", "gpt-4o-mini")]
+
+
+async def test_fail_open_skips_redis_during_cooldown_and_recovers():
+    now = 0.0
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+
+    class HangingRedis(MemoryRateLimiter):
+        calls = 0
+
+        async def acquire(self, key, tokens):
+            self.calls += 1
+            if self.calls in {1, 2}:
+                raise ConnectionError("unavailable")
+            if self.calls == 3:
+                entered.set()
+                await resume.wait()
+            return await super().acquire(key, tokens)
+
+    primary = HangingRedis(100, 100, clock=lambda: now)
+    fallback = MemoryRateLimiter(100, 100, clock=lambda: now)
+    limiter = FailOpenRateLimiter(primary, fallback, cooldown_seconds=5, clock=lambda: now)
+
+    assert (await limiter.acquire("tenant", 1)).backend is fallback
+    now = 4.9
+    decisions = await asyncio.gather(*(limiter.acquire("tenant", 1) for _ in range(15)))
+    assert all(decision.backend is fallback for decision in decisions)
+    assert primary.calls == 1
+
+    now = 5
+    assert (await limiter.acquire("tenant", 1)).backend is fallback
+    now = 9.9
+    assert (await limiter.acquire("tenant", 1)).backend is fallback
+    assert primary.calls == 2
+
+    now = 10
+    probe = asyncio.create_task(limiter.acquire("tenant", 1))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        decisions = await asyncio.wait_for(
+            asyncio.gather(*(limiter.acquire("tenant", 1) for _ in range(15))),
+            1,
+        )
+        assert all(decision.backend is fallback for decision in decisions)
+        assert primary.calls == 3
+    finally:
+        resume.set()
+        probed = await probe
+    assert probed.backend is primary
+    assert (await limiter.acquire("tenant", 1)).backend is primary
+    assert primary.calls == 4
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_gateway_rejects_impossible_token_budget_without_charging(gateway, stream):
+    async with gateway(rate_limit_rpm=1, rate_limit_tpm=80) as (client, _, calls):
+        body = payload("gpt-4o-mini", stream)
+        response = await client.post(ENDPOINT, json={**body, "max_tokens": 81})
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Requested token budget exceeds tenant TPM capacity"
+        assert "Retry-After" not in response.headers
+        assert not calls
+
+        limiter = main.app.state.resilience.limiter
+        assert not limiter._buckets
+        accepted = await client.post(ENDPOINT, json={**body, "max_tokens": 20})
+        assert accepted.status_code == 200
+        blocked = await client.post(ENDPOINT, json={**body, "max_tokens": 20})
+        assert blocked.status_code == 429 and int(blocked.headers["Retry-After"]) >= 1
+        assert len(calls) == 1
+
+
+def test_reservation_ignores_null_choices():
+    reservation = Reservation(prompt_tokens=3, opened=True)
+    reservation.observe_frame(b'data: {"choices":null}\n\n')
+    assert reservation.total() == 3
+
+
+def test_releasing_same_probe_twice_does_not_free_another_probe():
+    breaker = CircuitBreaker(10, 1, 0.5, 0, 2, clock=lambda: 0.0)
+    breaker.record_failure(breaker.allow_request())
+    first = breaker.allow_request()
+    second = breaker.allow_request()
+    breaker.release(first)
+    breaker.release(first)
+    third = breaker.allow_request()
+    with pytest.raises(CircuitOpenError):
+        breaker.allow_request()
+    breaker.record_success(second)
+    assert breaker.state == CircuitState.HALF_OPEN
+    breaker.record_success(third)
+    assert breaker.state == CircuitState.CLOSED

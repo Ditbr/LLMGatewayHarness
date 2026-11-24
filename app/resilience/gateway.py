@@ -23,6 +23,11 @@ class RateLimitExceeded(Exception):
         self.retry_after = max(1, math.ceil(retry_after))
 
 
+class TokenBudgetExceeded(Exception):
+    def __init__(self):
+        super().__init__("Requested token budget exceeds tenant TPM capacity")
+
+
 @dataclass
 class Reservation:
     prompt_tokens: int
@@ -36,7 +41,7 @@ class Reservation:
         event = orjson.loads(
             b"\n".join(line[6:] for line in frame.split(b"\n") if line.startswith(b"data: "))
         )
-        for choice in event.get("choices", []):
+        for choice in event.get("choices") or []:
             if isinstance(choice, dict) and isinstance(choice.get("delta"), dict):
                 content = choice["delta"].get("content")
                 if isinstance(content, str):
@@ -81,6 +86,9 @@ class GatewayResilience:
         reserved = reservation.prompt_tokens + (
             request.max_tokens or self.settings.rate_limit_default_max_tokens
         )
+
+        if reserved > self.settings.rate_limit_tpm:
+            raise TokenBudgetExceeded()
 
         # Finish acquisition and register its cleanup together even on disconnect.
         with anyio.CancelScope(shield=True):

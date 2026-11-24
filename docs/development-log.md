@@ -133,3 +133,40 @@
 **量化结果。** 两个独立 Redis 连接并发发起 50 次扣减，TPM 先耗尽时放行 3 次且保留剩余 RPM；另一路 RPM 先耗尽时放行 5 次。24 个并发半开请求只有 1 个获得探针。网关并发发送 100 次请求，其中 30 次携带主路由 503 故障注入头，全部返回 HTTP 200。测试还覆盖不可达 Redis、主备双向切换、首帧后读超时和断连结算。
 
 **交付与交接。** 提交 `3326734` 包含第二阶段实现、测试和使用说明。用 `git push origin main` 与 `git push gitee main` 推送，并用 `git ls-remote` 核对两端指向该提交。已停止临时测试容器。勾选 P2-5 后提交交付记录，后续从项目总计划的 Phase 3 开始。
+
+
+## 2026-11-24 · 第二阶段代码审查
+
+**目标与起点。** 从已交付的 `a634270`（双端 `main` 已同步）出发，按 [Phase 2 详细计划](phase2-plan.md) 对限流、熔断、重试切备实现与测试进行全面 Code Review。
+
+1. 逐文件审阅 `app/resilience/`（`token_counter.py`、`rate_limiter.py`、`circuit_breaker.py`、`retry.py`、`gateway.py`）、`app/main.py`、`app/config.py`、`app/providers/registry.py`、`app/providers/base.py`、`app/providers/openai_compat.py`、`app/providers/anthropic.py` 及 `tests/test_resilience.py`。
+2. 识别出 4 项可改进问题（按优先级）：
+   - **P1（流式总超时未记入熔断失败）**：`app/main.py` 中 `ProxyStreamResponse._proxy` 在首帧已发送后触发 `timeout_total` 时，`TimeoutError` 绕过 `_bounded_sse_stream` 的 `on_error`，`stream_error` 保持 `None`，`finally` 误调 `breaker.release(permit)` 而未调 `breaker.record_failure(permit)`（半开探针也无法重开熔断器）。
+   - **P2（Redis 挂起时缺少降级冷却窗口）**：`FailOpenRateLimiter.acquire` 在 Redis 丢包挂起时每次请求都会先等 `redis_timeout`（250 ms）再切内存桶，高并发下会放大全站延迟并堆积超时连接。
+   - **P2（超桶容量单请求返回误导性 `429 Retry-After: 1`）**：单次预扣 `tokens > tpm_capacity` 永远无法通过，却返回 `Retry-After: 1` 诱导客户端死循环重试。
+   - **P3（防御性与热点细节）**：`Reservation.observe_frame` 建议用 `event.get("choices") or []` 防显式 `null`；`CircuitBreaker.release` 建议加 `self._probes > 0` 防下溢；`tracked_send` 逐帧二次 `orjson.loads` 可作为 Phase 4 性能剖析优化点。
+
+**验证。** 在本机 `.venv`（Python 3.13.18，未设置 `TEST_REDIS_URL`）运行 `.venv/bin/pytest -v`，结果为 **60 passed, 2 skipped in 17.96s**（2 项真实 Redis 专项按条件跳过）。本次审查未修改业务代码。
+**交付与交接。** 已将审查结论追加至本日志（尚未提交或推送）。下一步可先编写 `docs/phase2-fix.md` 修复 P1/P2 问题，或直接进入 Phase 3（多级缓存、智能路由与可观测性）。
+
+
+## 2026-11-24 · 输出第二阶段修复清单
+
+**目标与起点。** 将上一轮第二阶段代码审查结论沉淀为可执行修复文档，便于逐项实施与验收。
+
+1. 新建 [Phase 2 修复清单](phase2-fix.md)（`F2-1` 至 `F2-5`），细化每项问题的精确位置、根因、修改方案与新增测试用例设计（覆盖流式 `timeout_total` 熔断计数、`FailOpenRateLimiter` 冷却窗口、超 TPM 桶容量请求错误语义、以及 `observe_frame` / `CircuitBreaker.release` 防御性检查）。
+2. 在 [README](../README.md) 文档导航中补充 `docs/phase2-fix.md` 入口。
+
+**验证。** 仅新增与更新文档，未改动业务代码。
+**交付与交接。** 文档已写入本地工作区，尚未提交或推送。下一步按 [phase2-fix.md](phase2-fix.md) 逐项修复 `F2-1 ~ F2-5`。
+
+## 2026-11-24 · 第二阶段代码审查修复
+
+**目标与起点。** 基于 `a634270` 按 [Phase 2 修复清单](phase2-fix.md) 实施。两端的起始 `main` 一致，工作区已有审查记录、修复清单和 README 导航链接。
+
+1. 将流式总时限抛出的异常纳入当前 Provider 的熔断统计，优先保留已捕获的上游读取错误。通过真实 HTTP 验证，关闭态和半开态下总时限到期均发送 `TimeoutError` SSE 错误帧，熔断转为 OPEN，备用上游未接到请求。
+2. 为 Redis 故障降级加入可配置冷却窗口，默认 5 秒。冷却期间直接使用内存桶，到期只允许一个在途探针。探针失败则重新冷却，成功才恢复；旧请求返回不会提前改变故障状态。测试使用注入时钟，分别验证冷却期、探针失败续期、探针在途和恢复后的访问次数。
+3. 在预扣前检查单请求 TPM 容量。超容量返回 HTTP 400 且没有 `Retry-After`；测试覆盖流式与非流式，确认桶未被创建，上游未收到请求。普通瞬时限流仍返回 429 和等待时间。
+4. 用量估算将 `choices: null` 视为空列表。半开探针改用按许可身份管理的集合，重复释放也不会腾出其他请求占用的名额。将 SSE 二次 JSON 解码的开销测量加入 Phase 4 压测计划。
+
+**验证。** 用临时 Docker Redis 7.4.12，设置 `TEST_REDIS_URL` 后在 Python 3.13.18 和 3.11.18 上分别运行全量测试，均为 **69 passed**，包含 62 项既有测试与 7 项新增回归测试。Python 3.11 同时使用依赖下限 Redis 客户端 5.0.0 和 tiktoken 0.7.0。Ruff 基础检查、`pip check` 与 `git diff --check` 均通过。

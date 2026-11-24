@@ -110,6 +110,7 @@ Client (OpenAI SDK / curl)
   - [ ] 场景 C：慢消费者混合流量压测（验证背压不 OOM）
 - [ ] **P4-2 性能剖析与量化调优**
   - [ ] 使用 `py-spy` 火焰图与 `tracemalloc` 定位热点阻塞与内存分配
+  - [ ] 测量 `Reservation.observe_frame()` 对转发 SSE 帧二次 JSON 解码的开销，并记录前后对比
   - [ ] 产出至少 2~3 组**优化前 vs 优化后**对比数据（如连接池参数、序列化优化、Worker 数配置）
 - [ ] **P4-3 容器化与文档交付**
   - [ ] 编写生产级 `Dockerfile` 与全栈 `docker-compose.yml`（Gateway + Mock + Redis + Prometheus + Grafana）

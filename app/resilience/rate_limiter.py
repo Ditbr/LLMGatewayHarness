@@ -71,13 +71,13 @@ class MemoryRateLimiter:
             if allowed:
                 entry.rpm -= 1
                 entry.tpm -= tokens
-            else:
+            elif tokens <= self.tpm:
                 wait = max(
                     1,
                     math.ceil(
                         max(
                             (1 - entry.rpm) * 60 / self.rpm,
-                            (min(tokens, self.tpm) - entry.tpm) * 60 / self.tpm,
+                            (tokens - entry.tpm) * 60 / self.tpm,
                         )
                     ),
                 )
@@ -105,13 +105,15 @@ local tpm = math.min(tpm_capacity, (tonumber(values[2]) or tpm_capacity) +
 local allowed, wait = 1, 0
 if operation == 'reconcile' then
     tpm = math.min(tpm_capacity, math.max(0, tpm + amount))
+elseif amount > tpm_capacity then
+    return {0, 0, math.floor(rpm), math.floor(tpm)}
 elseif rpm >= 1 and tpm >= amount then
     rpm = rpm - 1
     tpm = tpm - amount
 else
     allowed = 0
     wait = math.max(1, math.ceil(math.max((1 - rpm) * 60 / rpm_capacity,
-        (math.min(amount, tpm_capacity) - tpm) * 60 / tpm_capacity)))
+        (amount - tpm) * 60 / tpm_capacity)))
 end
 redis.call('HSET', KEYS[1], 'rpm_tokens', rpm, 'tpm_tokens', tpm, 'last_refill', now)
 redis.call('PEXPIRE', KEYS[1], ttl)
@@ -143,24 +145,49 @@ class RedisRateLimiter:
 class FailOpenRateLimiter:
     """Pin each reservation to the backend that accepted it."""
 
-    def __init__(self, primary: RateLimiter, fallback: RateLimiter):
+    def __init__(
+        self,
+        primary: RateLimiter,
+        fallback: RateLimiter,
+        cooldown_seconds: float = 5.0,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         self.primary = primary
         self.fallback = fallback
+        self._cooldown = cooldown_seconds
+        self._clock = clock
         self._degraded = False
+        self._degraded_until = 0.0
+        self._outage = 0
+        self._probe_in_flight = False
 
     async def acquire(self, key: str, tokens: int) -> RateLimitDecision:
+        probing = self._degraded
+        if probing:
+            if self._clock() < self._degraded_until or self._probe_in_flight:
+                return await self.fallback.acquire(key, tokens)
+            self._probe_in_flight = True
+
+        outage = self._outage
         try:
             decision = await self.primary.acquire(key, tokens)
         except (RedisError, OSError) as exc:
-            if not self._degraded:
-                logger.warning("Redis rate limiter unavailable, using local buckets: %s", exc)
+            # Ignore results from calls that were already in flight when the outage began.
+            if outage == self._outage:
+                if not self._degraded:
+                    logger.warning("Redis rate limiter unavailable, using local buckets: %s", exc)
+                    self._outage += 1
                 self._degraded = True
-            decision = await self.fallback.acquire(key, tokens)
+                self._degraded_until = self._clock() + self._cooldown
         else:
-            if self._degraded:
+            if probing:
                 logger.info("Redis rate limiter recovered")
                 self._degraded = False
-        return decision
+            return decision
+        finally:
+            if probing:
+                self._probe_in_flight = False
+        return await self.fallback.acquire(key, tokens)
 
     async def reconcile(self, key: str, reserved_tokens: int, actual_tokens: int) -> None:
         await self.reconcile_on(self.primary, key, reserved_tokens, actual_tokens)

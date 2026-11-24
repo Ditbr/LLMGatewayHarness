@@ -23,7 +23,7 @@ class _WindowBucket:
     failures: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class CircuitPermit:
     generation: int
 
@@ -48,7 +48,7 @@ class CircuitBreaker:
         self._threshold = failure_rate_threshold
         self._cooldown = cooldown_seconds
         self._max_probes = half_open_max_probes
-        self._probes = 0
+        self._probes: set[CircuitPermit] = set()
         self._probe_succeeded = False
         self._generation = 0
         self._opened_at = 0.0
@@ -56,7 +56,7 @@ class CircuitBreaker:
     def _transition(self, state: CircuitState) -> None:
         self.state = state
         self._generation += 1
-        self._probes = 0
+        self._probes.clear()
         self._probe_succeeded = False
         if state == CircuitState.OPEN:
             self._opened_at = self._clock()
@@ -68,11 +68,12 @@ class CircuitBreaker:
             if self._clock() - self._opened_at < self._cooldown:
                 raise CircuitOpenError("Upstream circuit is open")
             self._transition(CircuitState.HALF_OPEN)
+        permit = CircuitPermit(self._generation)
         if self.state == CircuitState.HALF_OPEN:
-            if self._probe_succeeded or self._probes >= self._max_probes:
+            if self._probe_succeeded or len(self._probes) >= self._max_probes:
                 raise CircuitOpenError("Upstream probe capacity exhausted")
-            self._probes += 1
-        return CircuitPermit(self._generation)
+            self._probes.add(permit)
+        return permit
 
     def record_success(self, permit: CircuitPermit) -> None:
         self._record(permit, failed=False)
@@ -81,15 +82,17 @@ class CircuitBreaker:
         self._record(permit, failed=True)
 
     def release(self, permit: CircuitPermit) -> None:
-        if permit.generation == self._generation and self.state == CircuitState.HALF_OPEN:
-            self._probes -= 1
-            if self._probes == 0 and self._probe_succeeded:
+        if permit in self._probes:
+            self._probes.remove(permit)
+            if not self._probes and self._probe_succeeded:
                 self._transition(CircuitState.CLOSED)
 
     def _record(self, permit: CircuitPermit, failed: bool) -> None:
         if permit.generation != self._generation:
             return
         if self.state == CircuitState.HALF_OPEN:
+            if permit not in self._probes:
+                return
             if failed:
                 self._transition(CircuitState.OPEN)
             else:
