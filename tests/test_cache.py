@@ -241,3 +241,156 @@ async def test_tool_turn_bypasses_cache_even_when_forced(gateway):
             assert response.status_code == 200
             assert response.headers["X-Cache"] == "BYPASS"
         assert len(calls) == 2
+
+
+async def test_disconnect_after_done_preserves_pending_cache_write(gateway, monkeypatch):
+    store = CacheManager.store
+    writing = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def slow_store(self, query, entry):
+        writing.set()
+        await asyncio.sleep(0.05)
+        await store(self, query, entry)
+        finished.set()
+
+    monkeypatch.setattr(CacheManager, "store", slow_store)
+    async with gateway(cache_backend="memory") as (client, _, calls):
+        async with client.stream("POST", ENDPOINT, json=body(stream=True)) as response:
+            assert response.headers["X-Cache"] == "MISS"
+            async for frame in events(response):
+                if frame == "[DONE]":
+                    break
+            else:
+                pytest.fail("stream ended without [DONE]")
+        assert not finished.is_set()
+        followup = await client.post(ENDPOINT, json=body())
+        assert followup.headers["X-Cache"] == "HIT-EXACT"
+        assert writing.is_set() and finished.is_set()
+        assert len(calls) == 1
+
+
+async def test_redis_semantic_capacity_and_expiry_are_scoped(redis_clients):
+    from app.cache.semantic_cache import RedisSemanticCache
+
+    redis = redis_clients[0]
+    cache = RedisSemanticCache(redis, max_entries=2)
+    scope_a, scope_b = f"{uuid4().hex}:", f"{uuid4().hex}:"
+    await cache.put(scope_b + "saved", b"saved", 20)
+    for i in range(7):
+        await cache.put(scope_a + str(i), str(i).encode(), 20)
+    assert len(await cache.matching(scope_a)) == 2
+    assert [value for _, value in await cache.matching(scope_b)] == [b"saved"]
+
+    expiring = f"{uuid4().hex}:"
+    await cache.put(expiring + "short", b"short", 1)
+    await cache.put(expiring + "long", b"long", 20)
+    index = cache._scope_prefix(expiring) + "index"
+    assert await redis.zcard(index) == 2
+    assert await redis.ttl(index) > 20
+    async with asyncio.timeout(3):
+        while await redis.exists(cache._scope_prefix(expiring) + "entry:short"):
+            await asyncio.sleep(0.05)
+    assert await redis.zcard(index) == 2
+    assert [value for _, value in await cache.matching(expiring)] == [b"long"]
+    assert await redis.zcard(index) == 1
+
+
+async def test_rate_limit_timeout_also_degrades_cache(gateway, monkeypatch):
+    from redis.exceptions import TimeoutError as RedisTimeout
+
+    from app import main
+    from app.cache.exact_cache import RedisExactCache
+    from app.resilience.rate_limiter import RedisRateLimiter
+
+    redis_calls = []
+
+    async def slow_limiter(self, key, tokens):
+        redis_calls.append("limiter")
+        await asyncio.sleep(0.05)
+        raise RedisTimeout("Redis unavailable")
+
+    async def unexpected_cache_call(self, key):
+        pytest.fail("cache attempted Redis after limiter degraded the shared pool")
+
+    async def unexpected_cache_write(self, key, data, ttl):
+        pytest.fail("cache attempted to write into a degraded Redis pool")
+
+    monkeypatch.setattr(RedisRateLimiter, "acquire", slow_limiter)
+    monkeypatch.setattr(RedisExactCache, "get", unexpected_cache_call)
+    monkeypatch.setattr(RedisExactCache, "put", unexpected_cache_write)
+    async with gateway(
+        rate_limit_backend="redis",
+        cache_backend="redis",
+        semantic_cache_enabled=False,
+    ) as (client, _, calls):
+        assert main.app.state.cache.guard is main.app.state.resilience.limiter.guard
+        for expect in ("MISS", "HIT-EXACT"):
+            reply = await client.post(ENDPOINT, json=body())
+            assert reply.headers["X-Cache"] == expect
+        assert redis_calls == ["limiter"]
+        assert len(calls) == 1
+
+
+async def test_cache_recovery_allows_one_probe_and_ignores_stale_failures():
+    from redis.exceptions import TimeoutError as RedisTimeout
+
+    from app.resilience.redis_guard import RedisFailOpenGuard
+
+    now = 0.0
+    old_entered = asyncio.Event()
+    finish_old = asyncio.Event()
+    probe_entered = asyncio.Event()
+    finish_probe = asyncio.Event()
+
+    class RedisExact:
+        calls = 0
+
+        async def get(self, key):
+            self.calls += 1
+            if self.calls == 1:
+                old_entered.set()
+                await finish_old.wait()
+                raise RedisTimeout("old request")
+            if self.calls == 2:
+                raise RedisTimeout("degrade")
+            if self.calls == 3:
+                probe_entered.set()
+                await finish_probe.wait()
+            return cached
+
+    cached = (
+        CachedCompletion(content="ASGI", model="gpt-4o-mini", finish_reason="stop")
+        .model_dump_json()
+        .encode()
+    )
+    settings = Settings(_env_file=None, semantic_cache_enabled=False)
+    request = ChatCompletionRequest.model_validate(body())
+    async with httpx.AsyncClient() as client:
+        cache = CacheManager(settings, client, None, guard=RedisFailOpenGuard(5, lambda: now))
+        redis = cache.redis_exact = RedisExact()
+
+        async def lookup():
+            return (await cache.lookup(request, request.model, "tenant", "")).status
+
+        old = asyncio.create_task(lookup())
+        try:
+            await asyncio.wait_for(old_entered.wait(), 1)
+            assert await lookup() == "MISS"
+            now = 4.9
+            assert await lookup() == "MISS"
+            assert redis.calls == 2 and cache.guard.degraded
+            now = 5
+            probe = asyncio.create_task(lookup())
+            try:
+                await asyncio.wait_for(probe_entered.wait(), 1)
+                assert await lookup() == "MISS"
+                assert redis.calls == 3
+            finally:
+                finish_probe.set()
+                assert await probe == "HIT-EXACT"
+        finally:
+            finish_old.set()
+            assert await old == "MISS"
+        assert not cache.guard.degraded
+        assert await lookup() == "HIT-EXACT" and redis.calls == 4

@@ -420,7 +420,7 @@ async def test_gateway_uses_real_redis_quota(gateway, redis_clients):
         assert rejected.status_code == 429
         assert int(rejected.headers["Retry-After"]) >= 1
         assert len(calls) == 1
-        assert not main.app.state.resilience.limiter._degraded
+        assert not main.app.state.resilience.limiter.guard.degraded
 
 
 async def test_retry_after_outside_budget_skips_sleep_and_uses_fallback():

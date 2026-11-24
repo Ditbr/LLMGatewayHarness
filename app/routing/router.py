@@ -50,7 +50,7 @@ class SmartRouter:
 
     def on_end(self, target: RouteTarget, ttft: float | None, success: bool) -> None:
         state = self.state(target)
-        state.in_flight -= 1
+        state.in_flight = max(0, state.in_flight - 1)
         if success and ttft is not None:
             current = state.ewma_ttft
             alpha = self.settings.router_ewma_alpha

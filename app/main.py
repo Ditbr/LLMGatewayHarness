@@ -34,10 +34,12 @@ from app.resilience.gateway import (
     tenant_key,
 )
 from app.resilience.rate_limiter import FailOpenRateLimiter, MemoryRateLimiter, RedisRateLimiter
+from app.resilience.redis_guard import RedisFailOpenGuard
 from app.resilience.retry import UPSTREAM_ERRORS, call_upstream, counts_as_failure
 from app.routing.router import SmartRouter
 from app.schemas.openai import ChatCompletionRequest
 
+SSE_DONE = b"data: [DONE]\n\n"
 GATEWAY_ERRORS = UPSTREAM_ERRORS + (RateLimitExceeded, TokenBudgetExceeded, CircuitOpenError)
 
 log_handler = logging.StreamHandler()
@@ -77,6 +79,7 @@ async def lifespan(app: FastAPI):
                     retry=Retry(NoBackoff(), 0),
                 )
             )
+        redis_guard = RedisFailOpenGuard(settings.redis_degrade_cooldown_seconds)
         limiter = None
         if settings.rate_limit_enabled:
             memory = MemoryRateLimiter(settings.rate_limit_rpm, settings.rate_limit_tpm)
@@ -85,7 +88,7 @@ async def lifespan(app: FastAPI):
                 limiter = FailOpenRateLimiter(
                     RedisRateLimiter(redis, settings.rate_limit_rpm, settings.rate_limit_tpm),
                     memory,
-                    cooldown_seconds=settings.redis_degrade_cooldown_seconds,
+                    guard=redis_guard,
                 )
         app.state.resilience = GatewayResilience(settings, registry, limiter)
         app.state.router = SmartRouter(settings, registry)
@@ -94,6 +97,7 @@ async def lifespan(app: FastAPI):
             settings,
             app.state.http_client,
             redis if settings.cache_backend == "redis" else None,
+            guard=redis_guard,
         )
         yield
 
@@ -144,7 +148,10 @@ class TraceIdMiddleware:
                 and observed.error_type != "ClientDisconnect"
             ):
                 observed.status_code = message["status"]
-            if message["type"] == "http.response.body" and not message.get("more_body"):
+            if message["type"] == "http.response.body" and (
+                not message.get("more_body")
+                or (observed is not None and observed.stream and message.get("body") == SSE_DONE)
+            ):
                 completed = True
 
         try:
@@ -288,28 +295,57 @@ class ProxyStreamResponse(Response):
         capture = None
         opened = None
         final_message = None
+        delivery_done = False
         flow = self.flow
+        writeback = AsyncExitStack()
 
         def on_error(error: Exception) -> None:
             nonlocal stream_error
             stream_error = error
 
         async def tracked_send(message: Message) -> None:
-            nonlocal headers_sent, final_message
+            nonlocal headers_sent, final_message, delivery_done, permit
+            body = message.get("body", b"")
             if (
-                capture is not None
-                and capture.cacheable
-                and capture.done
+                delivery_done
                 and message["type"] == "http.response.body"
                 and not message.get("more_body")
             ):
-                final_message = message
+                if capture is not None and capture.cacheable:
+                    final_message = message
+                else:
+                    try:
+                        await send(message)
+                    except OSError:
+                        # The peer may close after receiving the terminal SSE event.
+                        pass
                 return
+            ready_to_cache = (
+                capture is not None
+                and capture.cacheable
+                and stream_error is None
+                and body == SSE_DONE
+            )
+            if ready_to_cache:
+                settlement.push_async_callback(writeback.aclose)
+                writeback.enter_context(flow.cache.pending_write(flow.lookup.query.exact))
             await send(message)
+            if body == SSE_DONE:
+                delivery_done = True
+                if breaker is not None and permit is not None and stream_error is None:
+                    breaker.record_success(permit)
+                    permit = None
             if message["type"] == "http.response.start":
                 headers_sent = True
             elif capture is not None:
-                capture.observe(message.get("body", b""))
+                capture.observe(body)
+                if ready_to_cache and (entry := capture.entry(opened.stats.usage)) is not None:
+
+                    async def store_completed_stream() -> None:
+                        with anyio.CancelScope(shield=True):
+                            await flow.store(entry)
+
+                    writeback.push_async_callback(store_completed_stream)
             elif reservation is not None:
                 reservation.observe_frame(message.get("body", b""))
 
@@ -389,15 +425,18 @@ class ProxyStreamResponse(Response):
                         media_type="text/event-stream",
                         headers={**stream_headers, **(flow.headers() if flow else {})},
                     ).stream_response(tracked_send)
-                    if breaker is not None and stream_error is None:
+                    if breaker is not None and permit is not None and stream_error is None:
                         breaker.record_success(permit)
                         permit = None
 
             if final_message is not None:
-                if stream_error is None:
-                    await flow.store(capture.entry(opened.stats.usage))
-                with anyio.move_on_after(self.settings.timeout_write):
-                    await send(final_message)
+                await writeback.aclose()
+                try:
+                    with anyio.move_on_after(self.settings.timeout_write):
+                        await send(final_message)
+                except OSError:
+                    # The client may close after the last SSE event.
+                    pass
         except GATEWAY_ERRORS as exc:
             if permit is not None and stream_error is None:
                 stream_error = exc

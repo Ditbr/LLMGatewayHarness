@@ -12,6 +12,8 @@ from typing import Protocol
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from app.resilience.redis_guard import RedisFailOpenGuard
+
 logger = logging.getLogger(__name__)
 _IDLE_SECONDS = 120
 
@@ -151,43 +153,16 @@ class FailOpenRateLimiter:
         fallback: RateLimiter,
         cooldown_seconds: float = 5.0,
         clock: Callable[[], float] = time.monotonic,
+        guard: RedisFailOpenGuard | None = None,
     ):
         self.primary = primary
         self.fallback = fallback
-        self._cooldown = cooldown_seconds
-        self._clock = clock
-        self._degraded = False
-        self._degraded_until = 0.0
-        self._outage = 0
-        self._probe_in_flight = False
+        self.guard = guard if guard is not None else RedisFailOpenGuard(cooldown_seconds, clock)
 
     async def acquire(self, key: str, tokens: int) -> RateLimitDecision:
-        probing = self._degraded
-        if probing:
-            if self._clock() < self._degraded_until or self._probe_in_flight:
-                return await self.fallback.acquire(key, tokens)
-            self._probe_in_flight = True
-
-        outage = self._outage
-        try:
-            decision = await self.primary.acquire(key, tokens)
-        except (RedisError, OSError) as exc:
-            # Ignore results from calls that were already in flight when the outage began.
-            if outage == self._outage:
-                if not self._degraded:
-                    logger.warning("Redis rate limiter unavailable, using local buckets: %s", exc)
-                    self._outage += 1
-                self._degraded = True
-                self._degraded_until = self._clock() + self._cooldown
-        else:
-            if probing:
-                logger.info("Redis rate limiter recovered")
-                self._degraded = False
-            return decision
-        finally:
-            if probing:
-                self._probe_in_flight = False
-        return await self.fallback.acquire(key, tokens)
+        return await self.guard.run(
+            lambda: self.primary.acquire(key, tokens), lambda: self.fallback.acquire(key, tokens)
+        )
 
     async def reconcile(self, key: str, reserved_tokens: int, actual_tokens: int) -> None:
         await self.reconcile_on(self.primary, key, reserved_tokens, actual_tokens)

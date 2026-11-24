@@ -2,15 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TypeVar
 
+import anyio
 import httpx
 import orjson
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
 
 from app.cache.embeddings import HashingNGramEmbedder, OpenAIEmbeddingProvider
 from app.cache.exact_cache import MemoryExactCache, RedisExactCache, digest, exact_key, jittered_ttl
@@ -22,6 +22,7 @@ from app.cache.semantic_cache import (
     semantic_scope,
 )
 from app.config import Settings
+from app.resilience.redis_guard import RedisFailOpenGuard
 from app.schemas.openai import ChatCompletionRequest
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,13 @@ class CacheLookupResult:
 
 
 class CacheManager:
-    def __init__(self, settings: Settings, client: httpx.AsyncClient, redis: Redis | None):
+    def __init__(
+        self,
+        settings: Settings,
+        client: httpx.AsyncClient,
+        redis: Redis | None,
+        guard: RedisFailOpenGuard | None = None,
+    ):
         self.settings = settings
         self.memory_exact = MemoryExactCache(settings.exact_cache_max_entries)
         self.memory_semantic = MemorySemanticCache(settings.semantic_cache_max_entries)
@@ -66,31 +73,32 @@ class CacheManager:
             if settings.cache_embedding_backend == "openai"
             else HashingNGramEmbedder()
         )
-        self._degraded_until = 0.0
-        self._probing = False
+        self.guard = (
+            guard
+            if guard is not None
+            else RedisFailOpenGuard(settings.redis_degrade_cooldown_seconds)
+        )
+        self._pending: dict[str, set[asyncio.Event]] = {}
+
+    @contextmanager
+    def pending_write(self, key: str) -> Iterator[None]:
+        finished = asyncio.Event()
+        writers = self._pending.setdefault(key, set())
+        writers.add(finished)
+        try:
+            yield
+        finally:
+            writers.remove(finished)
+            if not writers:
+                del self._pending[key]
+            finished.set()
 
     async def _use(
         self, primary: Callable[[], Awaitable[T]] | None, local: Callable[[], Awaitable[T]]
     ) -> T:
-        if primary is None or self._probing or time.monotonic() < self._degraded_until:
+        if primary is None:
             return await local()
-        recovering = self._degraded_until != 0
-        if recovering:
-            self._probing = True
-        try:
-            result = await primary()
-        except (RedisError, OSError) as exc:
-            if not self._degraded_until:
-                logger.warning("Redis cache unavailable, using memory: %s", exc)
-            self._degraded_until = time.monotonic() + self.settings.redis_degrade_cooldown_seconds
-        else:
-            if recovering:
-                self._degraded_until = 0.0
-            return result
-        finally:
-            if recovering:
-                self._probing = False
-        return await local()
+        return await self.guard.run(primary, local)
 
     async def lookup(
         self, request: ChatCompletionRequest, model: str, tenant: str, cache_control: str
@@ -105,6 +113,10 @@ class CacheManager:
             return CacheLookupResult("BYPASS")
 
         query = CacheQuery(exact_key(request, model, tenant))
+        if writers := self._pending.get(query.exact):
+            # A completed SSE response may still be committing its cache entry.
+            with anyio.move_on_after(min(1.0, self.settings.redis_timeout * 3)):
+                await asyncio.gather(*(writer.wait() for writer in tuple(writers)))
         data = await self._use(
             (lambda: self.redis_exact.get(query.exact)) if self.redis_exact is not None else None,
             lambda: self.memory_exact.get(query.exact),

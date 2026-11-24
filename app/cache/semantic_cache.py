@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import time
 from typing import Protocol
 
 import orjson
@@ -58,11 +57,20 @@ class MemorySemanticCache(MemoryExactCache):
     pass
 
 
-# One bounded index shared across partitions. Entry TTL lives in Redis itself.
-_SEMANTIC_PUT = """
-redis.call('SETEX', KEYS[2], ARGV[1], ARGV[2])
-redis.call('ZADD', KEYS[1], ARGV[3], KEYS[2])
-local excess = redis.call('ZCARD', KEYS[1]) - tonumber(ARGV[4])
+# Index members expire on Redis server time, independent of the gateway's clock.
+_INDEX_CLOCK = """
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+"""
+
+_SEMANTIC_PUT = (
+    _INDEX_CLOCK
+    + """
+local expiry = now + tonumber(ARGV[1]) * 1000
+redis.call('SET', KEYS[2], ARGV[2], 'PXAT', expiry)
+redis.call('ZADD', KEYS[1], expiry, KEYS[2])
+local excess = redis.call('ZCARD', KEYS[1]) - tonumber(ARGV[3])
 if excess > 0 then
     local victims = redis.call('ZRANGE', KEYS[1], 0, excess - 1)
     for _, key in ipairs(victims) do
@@ -70,30 +78,43 @@ if excess > 0 then
         redis.call('ZREM', KEYS[1], key)
     end
 end
+local latest = redis.call('ZREVRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+redis.call('PEXPIREAT', KEYS[1], tonumber(latest[2]) + 60000)
 return 1
 """
+)
+
+_SEMANTIC_FIND = (
+    _INDEX_CLOCK
+    + """
+return redis.call('ZREVRANGE', KEYS[1], 0, -1)
+"""
+)
 
 
 class RedisSemanticCache:
-    prefix = "llmharness:cache:semantic:v1:"
+    prefix = "llmharness:cache:semantic:v2:"
 
     def __init__(self, client: Redis, max_entries: int):
         self._client = client
         self._put = client.register_script(_SEMANTIC_PUT)
-        self._index = self.prefix + "index"
+        self._find = client.register_script(_SEMANTIC_FIND)
         self._max_entries = max_entries
 
+    def _scope_prefix(self, scope: str) -> str:
+        return f"{self.prefix}{{{scope}}}:"
+
     async def matching(self, scope: str) -> list[tuple[str, bytes]]:
-        members = await self._client.zrevrange(self._index, 0, -1)
-        prefix = (self.prefix + scope).encode()
-        keys = [key for key in members if key.startswith(prefix)]
+        keys = await self._find(keys=[self._scope_prefix(scope) + "index"])
         if not keys:
             return []
         values = await self._client.mget(keys)
         return [(key.decode(), value) for key, value in zip(keys, values) if value is not None]
 
     async def put(self, key: str, value: bytes, ttl: int) -> None:
+        scope, separator, item = key.rpartition(":")
+        prefix = self._scope_prefix(scope + separator)
         await self._put(
-            keys=[self._index, self.prefix + key],
-            args=[ttl, value, time.time_ns(), self._max_entries],
+            keys=[prefix + "index", prefix + "entry:" + item],
+            args=[ttl, value, self._max_entries],
         )

@@ -226,3 +226,42 @@
 **现场联调。** 通过 Uvicorn 启动网关和 Mock，连续发送相同的 `model=auto` 流式请求，确认从 MISS 转为 HIT-EXACT。Prometheus 目标为 UP，QPS 查询获得正值。通过 Grafana 数据源代理执行看板的 14 条 PromQL，全部返回数据，10 个面板已由配置自动加载。确认网关控制台输出可独立解析的 JSON 访问日志。测试使用本地 Mock 和固定示例费率。
 
 **交付与交接。** 用 `git push origin main` 和 `git push gitee main` 交付实现提交 `fb4087c`，通过 `git ls-remote` 核实两端均指向该提交。验收用的 Uvicorn 进程和 Docker Compose 服务已关闭。P3-1 至 P3-5 全部勾选，下一阶段从压测和工程化计划开始。
+
+
+## 2026-11-24 · 第三阶段代码审查
+
+**目标与起点。** 从已双端交付的 `cf86053`（实现提交 `fb4087c`）出发，按 [Phase 3 详细计划](phase3-plan.md) 逐文件审阅缓存、路由、可观测性实现、Grafana/Prometheus 编排与新增测试。
+
+1. 审阅 `app/cache/`（`models.py`、`embeddings.py`、`exact_cache.py`、`semantic_cache.py`、`manager.py`）、`app/routing/`（`classifier.py`、`router.py`）、`app/observability/`（`logging.py`、`metrics.py`）、`app/gateway_flow.py`、`app/main.py`、`app/config.py`、`docker-compose.yml`、`deploy/` 及 `tests/test_cache.py`、`tests/test_routing.py`、`tests/test_observability.py`。
+2. 识别出 5 项值得改进的问题（按优先级）：
+   - **P1（流式收尾延迟 `final_message` 导致 `[DONE]` 后断连误判为 499 且丢缓存写入）**：`app/main.py` 中 `tracked_send` 扣留最后一条 `more_body: False` 消息直到 `await flow.store(...)` 完成；若客户端在收到 `data: [DONE]\n\n` 后立刻关闭连接，`TraceIdMiddleware` 因 `completed == False` 会把已成功的流误标为 `499 ClientDisconnect`，且 `_cancel_on_disconnect` 会取消正在进行的缓存写入。
+   - **P1（`RedisSemanticCache` 全局共享索引不清理过期键且存在跨租户驱逐）**：`app/cache/semantic_cache.py` 使用单一全局 ZSET `llmharness:cache:semantic:v1:index`，过期条目的 ZSET 成员不会自动清理，每次查询都 `ZREVRANGE 0 -1` 拉全量跨租户键，且单个高频租户写满 `max_entries` 会驱逐其他所有租户的语义缓存。
+   - **P2（`CacheManager._use` 缺少故障代次隔离且与限流器各自独立触发 Redis 超时）**：并发失败会重复推后 `_degraded_until`，且缺少可注入时钟；另外与 `FailOpenRateLimiter` 共享同一 Redis 却各自独立等待 250 ms 超时。
+   - **P2（可观测性与指标语义细节）**：未到达缓存层即失败的请求（如 429/400/422）会误计入 `cache_events_total{layer="none", result="bypass"}`；缓存命中仍以真实上游 `provider` 标签写入 `ttft_seconds`，高命中率时会把上游 Provider TTFT P50 失真拉低至毫秒级；Grafana 看板 Panel 5（Cache hit rate）在零命中阶段缺少 `or vector(0)` 易显示无数据。
+   - **P3（分级分类器与 EWMA 细节）**：`HeuristicClassifier` 把 `system` 消息也纳入推理关键词扫描（含“架构/优化”的系统提示会把所有 `auto` 请求打到大模型）；`RequestFlow.attempt` 对非流式请求把整段 E2E 耗时喂入 `ewma_ttft`；`SmartRouter.on_end` 建议对 `in_flight` 做 `max(0, ...)` 防下溢。
+
+**验证。** 本机 `.venv`（Python 3.13.18，未设置 `TEST_REDIS_URL`）运行 `.venv/bin/pytest -v`，结果为 **83 passed, 3 skipped in 24.95s**（3 项真实 Redis 专项按条件跳过；结合上一交接记录，带 Docker Redis 在 3.11 / 3.13 上均为 86/86 通过）。本次审查未修改业务代码。
+**交付与交接。** 已将审查结论追加至本日志（尚未提交或推送）。下一步可先整理 `docs/phase3-fix.md` 修复 P1/P2 问题，或直接编写 Phase 4（压测、性能剖析与容器化交付）详细计划。
+
+
+## 2026-11-24 · 输出第三阶段修复清单
+
+**目标与起点。** 将第三阶段代码审查识别的 5 项问题整理为可执行修复计划，便于逐项落地与验收。
+
+1. 新建 [Phase 3 修复清单](phase3-fix.md)（`F3-1` 至 `F3-6`），细化每项问题的精确位置、根因分析、修复方案与新增回归测试设计（覆盖 `[DONE]` 后断连防误报 499 与丢缓存、`RedisSemanticCache` 按 `scope` 分区与过期键清理、共享 `RedisFailOpenGuard`、监控指标精度与 Grafana Panel 5 兜底、以及分类器 `system` 消息隔离与 EWMA 细节）。
+2. 在 [README](../README.md) 文档导航中补充 `docs/phase3-fix.md` 入口。
+
+**验证。** 仅新增与更新文档，未改动业务代码。
+**交付与交接。** 文档已写入本地工作区，尚未提交或推送。下一步按 [phase3-fix.md](phase3-fix.md) 逐项修复 `F3-1 ~ F3-6`。
+
+## 2026-11-24 · 第三阶段代码审查修复
+
+**目标与起点。** 基于双端已同步的 `cf86053`，按 [Phase 3 修复清单](phase3-fix.md) 实施。开工时工作区已有修复清单、README 导航及审查记录。
+
+1. 将成功发送的 `[DONE]` 作为流的完成边界，并记录正常熔断探针结果。缓存写入在有时间上限的屏蔽范围内执行。发送终止帧前登记进行中的写入，同键请求可以短暂等待；发送失败或退出时释放等待者。用真实 HTTP 客户端收到 `[DONE]` 后立即关连接，并给写入注入 50 ms 延迟，验证访问日志及指标为 200、下一请求仍命中缓存。
+2. 将 Redis 语义索引升级为按作用域分区的 `v2` 命名空间。Lua 使用 Redis 服务端时钟清除过期成员，裁剪当前分区并设置索引过期时间。真实 Redis 测试验证一个分区写超容量不影响其他分区，并验证 1 秒 TTL 条目过期后在下次查询时从索引清除。旧语义条目随原 TTL 到期，新索引从空状态重建。
+3. 复用 Phase 2 降级算法，提取 `RedisFailOpenGuard`，由网关向同一 Redis 池上的限流器和缓存注入同一个实例。测试模拟限流 Redis 超时，确认后续缓存读写直接走内存；注入时钟验证恢复阶段只放行一个探针，旧请求失败不会使已恢复的 Redis 再次进入冷却。
+4. 将未触及缓存的请求标记为 `NONE`。缓存命中使用独立的 `provider="cache"` 指标标签。Grafana 命中率在无样本或仅有未命中样本时渲染为零。Promtool 检查全部 14 条表达式，并执行零流量、零命中和 50% 命中三组查询断言。
+5. 分类器只统计用户消息，路由 EWMA 只采样流式首帧耗时，路由在途计数减至零为止。真实请求验证含大量推理关键词的系统提示仍将普通问候路由至小模型，并验证非流式调用不会写入首帧 EWMA。
+
+**验证。** 临时容器使用 `redis:7-alpine`，设置 `TEST_REDIS_URL` 后在 Python 3.13.18 和 3.11.18 上运行全量测试，均为 **93 passed**，包含此前 86 项与 7 项新增回归测试。Python 3.11 同时使用 Redis 客户端 5.0.0、tiktoken 0.7.0 与 prometheus-client 0.20.0。Docker Compose 配置、Prometheus 配置、Ruff 基础检查与 Git 空白检查均通过。

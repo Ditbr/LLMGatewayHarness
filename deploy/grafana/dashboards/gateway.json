@@ -196,7 +196,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(llm_gateway_cache_events_total{result=\"hit\"}[1m])) / clamp_min(sum(rate(llm_gateway_cache_events_total{layer=\"exact\"}[1m])), 0.001)",
+          "expr": "(sum(rate(llm_gateway_cache_events_total{result=\"hit\"}[1m])) or vector(0)) / clamp_min((sum(rate(llm_gateway_cache_events_total{layer=\"exact\"}[1m])) or vector(0)), 0.001)",
           "legendFormat": "Hit rate",
           "refId": "A",
           "datasource": {

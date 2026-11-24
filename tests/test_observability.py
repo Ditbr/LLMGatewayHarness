@@ -44,8 +44,10 @@ async def test_metrics_and_access_log_cover_sse_cache_and_circuit(gateway, caplo
         assert scrape.status_code == 200
         assert "text/plain" in scrape.headers["content-type"]
         assert metric(scrape.text, "llm_gateway_requests_total", status="200") == 2
-        assert metric(scrape.text, "llm_gateway_ttft_seconds_count") == 2
-        assert metric(scrape.text, "llm_gateway_tpot_seconds_count") == 2
+        assert metric(scrape.text, "llm_gateway_ttft_seconds_count", provider="openai_compat") == 1
+        assert metric(scrape.text, "llm_gateway_ttft_seconds_count", provider="cache") == 1
+        assert metric(scrape.text, "llm_gateway_tpot_seconds_count", provider="openai_compat") == 1
+        assert metric(scrape.text, "llm_gateway_tpot_seconds_count", provider="cache") == 1
         assert (
             metric(scrape.text, "llm_gateway_cache_events_total", layer="exact", result="hit") == 1
         )
@@ -87,3 +89,56 @@ async def test_metrics_and_access_logging_can_be_disabled(gateway, caplog):
         assert (await client.post(ENDPOINT, json=payload("gpt-4o-mini", False))).status_code == 200
         assert (await client.get("/metrics")).status_code == 404
     assert access_logs(caplog) == []
+
+
+async def test_done_then_disconnect_counts_as_success(gateway, caplog, monkeypatch):
+    import asyncio
+    from app.cache.manager import CacheManager
+    from test_e2e_streaming import events
+
+    caplog.set_level("INFO", logger="llm_gateway.access")
+    store = CacheManager.store
+
+    async def slow_store(self, query, entry):
+        await asyncio.sleep(0.05)
+        await store(self, query, entry)
+
+    monkeypatch.setattr(CacheManager, "store", slow_store)
+    async with gateway(cache_backend="memory") as (client, _, _):
+        async with client.stream(
+            "POST",
+            ENDPOINT,
+            json={**payload("gpt-4o-mini", True), "temperature": 0},
+            headers={"X-Trace-Id": "done-before-close"},
+        ) as response:
+            async for frame in events(response):
+                if frame == "[DONE]":
+                    break
+        assert frame == "[DONE]"
+        async with asyncio.timeout(2):
+            while not (
+                logs := [
+                    log for log in access_logs(caplog) if log["trace_id"] == "done-before-close"
+                ]
+            ):
+                await asyncio.sleep(0.01)
+        assert logs[0]["status_code"] == 200 and logs[0]["error_type"] is None
+        scraped = (await client.get("/metrics")).text
+        assert metric(scraped, "llm_gateway_requests_total", status="200") == 1
+        assert metric(scraped, "llm_gateway_requests_total", status="499") == 0
+
+
+async def test_requests_rejected_before_cache_do_not_count_as_bypass(gateway):
+    async with gateway(cache_backend="memory", rate_limit_rpm=1, rate_limit_tpm=100) as (
+        client,
+        _,
+        _,
+    ):
+        body = {**payload("gpt-4o-mini", False), "max_tokens": 10}
+        assert (await client.post(ENDPOINT, json={})).status_code == 422
+        assert (await client.post(ENDPOINT, json={**body, "max_tokens": 101})).status_code == 400
+        assert (await client.post(ENDPOINT, json=body)).status_code == 200
+        assert (await client.post(ENDPOINT, json=body)).status_code == 429
+        scraped = (await client.get("/metrics")).text
+        assert metric(scraped, "llm_gateway_requests_total", cache_status="NONE") == 3
+        assert metric(scraped, "llm_gateway_cache_events_total", layer="none", result="bypass") == 1

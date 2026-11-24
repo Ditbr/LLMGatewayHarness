@@ -37,10 +37,11 @@ class HeuristicClassifier:
         turns = 0
         needs_reasoning = False
         for message in request.messages:
+            if message.role != "user":
+                continue
             text = message.content if isinstance(message.content, str) else str(message.content)
             length += len(text)
-            if message.role == "user":
-                turns += 1
+            turns += 1
             if not needs_reasoning:
                 lower = text.casefold()
                 needs_reasoning = any(keyword in lower for keyword in self._REASONING)

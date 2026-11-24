@@ -60,3 +60,24 @@ def test_auto_plans_ewma_inflight_and_circuit_state():
     breaker = breakers["anthropic"]
     breaker.record_failure(breaker.allow_request())
     assert router.classify_and_plan(request, breakers).model == settings.router_small_model
+
+
+async def test_system_prompt_and_nonstream_duration_do_not_bias_routing(gateway):
+    from app import main
+
+    async with gateway() as (client, _, calls):
+        body = payload("auto", False)
+        body["messages"][0]["content"] = "架构优化。step by step。 " * 60
+        body["messages"][-1]["content"] = "你好"
+        response = await client.post(ENDPOINT, json=body)
+        assert response.headers["X-Route-Tier"] == "simple"
+        assert calls == [("openai", "gpt-4o-mini")]
+        target = main.app.state.registry.target("gpt-4o-mini")
+        router = main.app.state.router
+        assert router.state(target).ewma_ttft is None
+        stream = await client.post(ENDPOINT, json={**body, "stream": True})
+        assert stream.status_code == 200 and "data: [DONE]" in stream.text
+        assert router.state(target).ewma_ttft is not None
+        assert router.state(target).in_flight == 0
+        router.on_end(target, None, False)
+        assert router.state(target).in_flight == 0

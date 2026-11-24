@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from typing import TypeVar
@@ -35,7 +34,7 @@ class RequestFlow:
         self.metrics = metrics
         self.observation = observation
         self.plan: RoutePlan | None = None
-        self.lookup = CacheLookupResult("BYPASS")
+        self.lookup = CacheLookupResult("NONE")
         self.target: RouteTarget | None = None
 
     async def prepare(
@@ -52,7 +51,7 @@ class RequestFlow:
             self.lookup.query is not None and self.lookup.query.vector is not None
         )
         if self.lookup.entry is not None:
-            self.observation.provider = self.plan.targets[0].provider.name
+            self.observation.provider = "cache"
             self.observation.routed_model = self.lookup.entry.model
             self.report_usage(self.lookup.entry.usage)
 
@@ -81,7 +80,6 @@ class RequestFlow:
                 *self.metrics.labels(target.provider.name, target.upstream_model)
             )
             gauge.inc()
-        start = time.monotonic()
 
         def finish(ttft: float | None) -> None:
             self.router.on_end(target, ttft, ttft is not None)
@@ -96,7 +94,7 @@ class RequestFlow:
         if isinstance(result, OpenedStream) and cleanup is not None:
             cleanup.callback(finish, result.stats.ttft_seconds)
         else:
-            finish(time.monotonic() - start)
+            finish(None)
         return result
 
     @property

@@ -24,7 +24,7 @@ class RequestObservation:
     provider: str = "none"
     stream: bool = False
     status_code: int = 500
-    cache_status: str = "BYPASS"
+    cache_status: str = "NONE"
     semantic_checked: bool = False
     error_type: str | None = None
     ttft: float | None = None
@@ -143,7 +143,7 @@ class GatewayMetrics:
             self.cache.labels("exact", "miss").inc()
             if data.semantic_checked:
                 self.cache.labels("semantic", "miss").inc()
-        else:
+        elif status == "BYPASS":
             self.cache.labels("none", "bypass").inc()
         saved = status in {"HIT-EXACT", "HIT-SEMANTIC"}
         prompt, completion = max(0, data.prompt_tokens), max(0, data.completion_tokens)
