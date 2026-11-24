@@ -170,3 +170,5 @@
 4. 用量估算将 `choices: null` 视为空列表。半开探针改用按许可身份管理的集合，重复释放也不会腾出其他请求占用的名额。将 SSE 二次 JSON 解码的开销测量加入 Phase 4 压测计划。
 
 **验证。** 用临时 Docker Redis 7.4.12，设置 `TEST_REDIS_URL` 后在 Python 3.13.18 和 3.11.18 上分别运行全量测试，均为 **69 passed**，包含 62 项既有测试与 7 项新增回归测试。Python 3.11 同时使用依赖下限 Redis 客户端 5.0.0 和 tiktoken 0.7.0。Ruff 基础检查、`pip check` 与 `git diff --check` 均通过。
+
+**交付与交接。** 修复提交 `1a75ac1` 已推送至 GitHub 和 Gitee，使用 `git ls-remote` 核实两端指向该提交。临时 Redis 容器已停止，F2-1 至 F2-5 已全部勾选。下一项为 Phase 3。

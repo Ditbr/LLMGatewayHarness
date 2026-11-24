@@ -12,7 +12,7 @@
 | **F2-2** | **P2** | `FailOpenRateLimiter` 在 Redis 丢包挂起时缺少降级冷却窗口，导致每请求都承担超时惩罚 | `app/resilience/rate_limiter.py`、`app/config.py`、`.env.example`、`app/main.py`、`tests/test_resilience.py` | `[x]` |
 | **F2-3** | **P2** | 单次请求预扣超过整个 TPM 桶容量时仍返回误导性的 `429` + `Retry-After: 1` | `app/resilience/rate_limiter.py`、`app/resilience/gateway.py`、`app/main.py`、`tests/test_resilience.py` | `[x]` |
 | **F2-4** | **P3** | `Reservation.observe_frame` 与 `CircuitBreaker.release` 防御性边界加固 | `app/resilience/gateway.py`、`app/resilience/circuit_breaker.py`、`tests/test_resilience.py` | `[x]` |
-| **F2-5** | **P3** | 全量复测（含真实 Redis + Python 3.11/3.13）、更新日志并双端推送 | `docs/phase2-fix.md`、`docs/development-log.md`、`README.md` | `[ ]` |
+| **F2-5** | **P3** | 全量复测（含真实 Redis + Python 3.11/3.13）、更新日志并双端推送 | `docs/phase2-fix.md`、`docs/development-log.md`、`README.md` | `[x]` |
 
 ---
 
@@ -105,3 +105,5 @@
 3. 提交并同步推送至 **GitHub (`origin`)** 与 **Gitee (`gitee`)**，再用 `git ls-remote` 核对双端版本一致。
 
 **验收结果。** Python 3.13.18 与 3.11.18 各通过 69 项测试，包含真实 Docker Redis 7.4.12。超 TPM 容量的请求返回 HTTP 400，Redis 降级冷却默认 5 秒。详见[开发日志](development-log.md)。
+
+修复提交 `1a75ac1` 已推送至 GitHub 与 Gitee，两个远端的 `main` 均已用 `git ls-remote` 核对。
