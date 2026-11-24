@@ -131,3 +131,5 @@
 **验证。** 用 Docker `redis:7-alpine` 在动态回环端口运行 Redis 7.4.12。Python 3.13.18 运行 `TEST_REDIS_URL=redis://<回环地址>/0 .venv/bin/pytest -v`，62 项通过。Python 3.11.18 用 `uv run --no-project --python 3.11 --with-requirements requirements.txt --with 'redis==5.0.0' --with 'tiktoken==0.7.0' python -m pytest -q` 带相同 Redis 地址复测，62 项通过。另外未设置 Redis 测试地址时，Phase 2 套件有 24 项通过、2 项真实 Redis 专项按条件跳过。Docker Compose 配置、依赖检查、Ruff 基础错误检查和 Git 空白检查均通过。
 
 **量化结果。** 两个独立 Redis 连接并发发起 50 次扣减，TPM 先耗尽时放行 3 次且保留剩余 RPM；另一路 RPM 先耗尽时放行 5 次。24 个并发半开请求只有 1 个获得探针。网关并发发送 100 次请求，其中 30 次携带主路由 503 故障注入头，全部返回 HTTP 200。测试还覆盖不可达 Redis、主备双向切换、首帧后读超时和断连结算。
+
+**交付与交接。** 提交 `3326734` 包含第二阶段实现、测试和使用说明。用 `git push origin main` 与 `git push gitee main` 推送，并用 `git ls-remote` 核对两端指向该提交。已停止临时测试容器。勾选 P2-5 后提交交付记录，后续从项目总计划的 Phase 3 开始。

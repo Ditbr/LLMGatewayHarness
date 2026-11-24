@@ -14,7 +14,7 @@
 | **P2-2** | 内存 + Redis Lua 原子 RPM/TPM 双维限流（预扣、校准、Fail-Open） | `app/resilience/rate_limiter.py`、`docker-compose.yml` | `[x]` |
 | **P2-3** | 手写滑动时间窗三态熔断器（Closed / Open / Half-Open 并发探针锁） | `app/resilience/circuit_breaker.py` | `[x]` |
 | **P2-4** | Full Jitter 退避重试、主备 Fallback 链与网关主流程编排 | `app/resilience/retry.py`、`app/providers/registry.py`、`app/main.py`、`mock_upstream/server.py` | `[x]` |
-| **P2-5** | 高并发竞态与故障注入测试套件 + 双端交付 | `tests/test_resilience.py`、`docs/project-plan.md`、`docs/phase2-plan.md`、`docs/development-log.md` | `[ ]` |
+| **P2-5** | 高并发竞态与故障注入测试套件 + 双端交付 | `tests/test_resilience.py`、`docs/project-plan.md`、`docs/phase2-plan.md`、`docs/development-log.md` | `[x]` |
 
 ---
 
@@ -146,3 +146,5 @@ Inbound POST /v1/chat/completions
 **Phase 2 完成标志**：
 1. 原有 Phase 1 全部 36 项测试 + 新增 Phase 2 测试全部通过（同时覆盖真实 Docker Redis 可用与无 Redis 降级场景）。
 2. 更新 [project-plan.md](file:///Users/xub233/LLMharness/docs/project-plan.md)、本计划表与 [development-log.md](file:///Users/xub233/LLMharness/docs/development-log.md)，提交并推送到 GitHub 与 Gitee。
+
+实现提交 `3326734` 已推送至 GitHub 和 Gitee，两个远端的 `main` 均已用 `git ls-remote` 核对。
