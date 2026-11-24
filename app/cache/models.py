@@ -4,10 +4,10 @@ import time
 from collections.abc import AsyncIterator
 from uuid import uuid4
 
-import orjson
 from pydantic import BaseModel, Field
 
 from app.schemas.openai import ChatCompletionChoice, ChatCompletionResponse, ChatMessage, Usage
+from app.schemas.sse import SSE_DONE, StreamFrame
 
 
 class CachedCompletion(BaseModel):
@@ -89,7 +89,7 @@ async def replay_cached_sse(
 
     def chunk(delta: dict, reason: str | None = None) -> bytes:
         usage = {"usage": None} if include_usage else {}
-        return _sse(
+        return StreamFrame.from_event(
             {
                 **envelope,
                 "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
@@ -102,9 +102,7 @@ async def replay_cached_sse(
         yield chunk({"content": cached.content[offset : offset + chunk_size]})
     yield chunk({}, cached.finish_reason)
     if include_usage and cached.usage is not None:
-        yield _sse({**envelope, "choices": [], "usage": cached.usage.model_dump()})
-    yield b"data: [DONE]\n\n"
-
-
-def _sse(data: dict) -> bytes:
-    return b"data: " + orjson.dumps(data) + b"\n\n"
+        yield StreamFrame.from_event(
+            {**envelope, "choices": [], "usage": cached.usage.model_dump()}
+        )
+    yield SSE_DONE

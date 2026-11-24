@@ -1,14 +1,22 @@
 from __future__ import annotations
 
 import math
+import os
 import time
 from dataclasses import dataclass, field
 
-from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+from prometheus_client import (
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+    generate_latest,
+    multiprocess,
+)
 
 from app.config import Settings
 from app.observability.logging import log_access
-from app.resilience.circuit_breaker import CircuitState
+from app.resilience.circuit_breaker import CircuitBreaker, CircuitState
 
 _STATE = {CircuitState.CLOSED: 0, CircuitState.HALF_OPEN: 1, CircuitState.OPEN: 2}
 
@@ -68,6 +76,11 @@ class GatewayMetrics:
         self.settings = settings
         self.models = models.union(settings.metrics_model_prices)
         self.registry = CollectorRegistry()
+        self._multiprocess_path = os.getenv("PROMETHEUS_MULTIPROC_DIR")
+        self._scrape_registry = self.registry
+        if self._multiprocess_path:
+            self._scrape_registry = CollectorRegistry()
+            multiprocess.MultiProcessCollector(self._scrape_registry, path=self._multiprocess_path)
         upstream = ("provider", "model")
         kwargs = {"registry": self.registry, "namespace": "llm_gateway"}
         self.requests = Counter(
@@ -80,7 +93,11 @@ class GatewayMetrics:
             "errors", "Gateway request failures including SSE errors", upstream, **kwargs
         )
         self.in_flight = Gauge(
-            "in_flight_requests", "In-flight upstream attempts", upstream, **kwargs
+            "in_flight_requests",
+            "In-flight upstream attempts",
+            upstream,
+            multiprocess_mode="livesum",
+            **kwargs,
         )
         self.ttft = Histogram(
             "ttft_seconds",
@@ -110,7 +127,11 @@ class GatewayMetrics:
             **kwargs,
         )
         self.breakers = Gauge(
-            "circuit_breaker_state", "Closed=0, half-open=1, open=2", ("provider",), **kwargs
+            "circuit_breaker_state",
+            "Closed=0, half-open=1, open=2",
+            ("provider",),
+            multiprocess_mode="livemax",
+            **kwargs,
         )
 
     def labels(self, provider: str, model: str) -> tuple[str, str]:
@@ -157,7 +178,15 @@ class GatewayMetrics:
         if math.isfinite(cost) and cost >= 0:
             self.cost.labels(*labels, "saved" if saved else "spent").inc(cost)
 
-    def render(self, states: dict[str, CircuitState]) -> bytes:
-        for provider, state in states.items():
-            self.breakers.labels(provider).set(_STATE[state])
-        return generate_latest(self.registry)
+    def monitor_breakers(self, breakers: dict[str, CircuitBreaker]) -> None:
+        if self.settings.metrics_enabled:
+            for name, breaker in breakers.items():
+                gauge = self.breakers.labels(name)
+                breaker.observe_state(lambda state, gauge=gauge: gauge.set(_STATE[state]))
+
+    def render(self) -> bytes:
+        return generate_latest(self._scrape_registry)
+
+    def close(self) -> None:
+        if self._multiprocess_path:
+            multiprocess.mark_process_dead(os.getpid(), path=self._multiprocess_path)

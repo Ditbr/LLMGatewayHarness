@@ -4,7 +4,6 @@ import time
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
 import httpx
-import orjson
 from pydantic import BaseModel
 
 from app.providers.base import AbstractProvider, StreamStats, UpstreamError, sse_events
@@ -15,6 +14,7 @@ from app.schemas.openai import (
     ChatMessage,
     Usage,
 )
+from app.schemas.sse import SSE_DONE, StreamFrame
 
 STOP_REASON_MAP = {
     "end_turn": "stop",
@@ -60,10 +60,6 @@ def openai_to_anthropic_payload(request: ChatCompletionRequest) -> Dict[str, Any
         )
 
     return payload
-
-
-def _sse_frame(obj: Dict[str, Any]) -> bytes:
-    return b"data: " + orjson.dumps(obj) + b"\n\n"
 
 
 class _AnthropicContentBlock(BaseModel):
@@ -168,7 +164,7 @@ class AnthropicProvider(AbstractProvider):
         input_tokens = output_tokens = 0
 
         def chunk(choices: List[Dict[str, Any]], usage: Optional[Usage] = None) -> bytes:
-            return _sse_frame(
+            return StreamFrame.from_event(
                 {
                     "id": msg_id,
                     "object": "chat.completion.chunk",
@@ -218,7 +214,7 @@ class AnthropicProvider(AbstractProvider):
             elif event_type == "message_stop":
                 if request.stream_options and request.stream_options.include_usage:
                     yield chunk([], stats.usage)
-                yield b"data: [DONE]\n\n"
+                yield SSE_DONE
                 return
             else:
                 continue

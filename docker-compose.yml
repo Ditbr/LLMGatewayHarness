@@ -1,7 +1,6 @@
 services:
   redis:
     image: redis:7-alpine
-    container_name: llm-gateway-redis
     ports:
       - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     command: ["redis-server", "--appendonly", "yes"]
@@ -11,6 +10,38 @@ services:
       timeout: 3s
       retries: 5
 
+  mock-upstream:
+    image: llmharness:${LLMHARNESS_IMAGE_TAG:-local}
+    build: .
+    command: ["uvicorn", "mock_upstream.server:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
+    environment:
+      HEALTHCHECK_PORT: "8001"
+    ports:
+      - "127.0.0.1:${MOCK_PORT:-8001}:8001"
+
+  gateway:
+    image: llmharness:${LLMHARNESS_IMAGE_TAG:-local}
+    build: .
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${GATEWAY_WORKERS:-2}", "--loop", "uvloop", "--http", "httptools", "--timeout-graceful-shutdown", "10", "--no-access-log"]
+    tmpfs:
+      - /tmp
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      OPENAI_BASE_URL: "${GATEWAY_OPENAI_BASE_URL:-http://mock-upstream:8001}"
+      ANTHROPIC_BASE_URL: "${GATEWAY_ANTHROPIC_BASE_URL:-http://mock-upstream:8001}"
+      RATE_LIMIT_RPM: "${RATE_LIMIT_RPM:-60}"
+      HEALTHCHECK_PORT: "8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      mock-upstream:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${COMPOSE_GATEWAY_PORT:-8000}:8000"
+
   prometheus:
     image: prom/prometheus:v3.5.0
     ports:
@@ -18,7 +49,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - "${PROMETHEUS_CONFIG_FILE:-./deploy/prometheus/prometheus.yml}:/etc/prometheus/prometheus.yml:ro"
+      - "${PROMETHEUS_CONFIG_FILE:-./deploy/prometheus/prometheus.docker.yml}:/etc/prometheus/prometheus.yml:ro"
 
   grafana:
     image: grafana/grafana:12.1.0

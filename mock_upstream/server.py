@@ -52,7 +52,7 @@ def _parse_int_header(request: Request, name: str, default: int) -> int:
         return default
 
 
-def _mock_tokens(prompt_preview: str) -> List[str]:
+def _mock_tokens(request: Request, prompt_preview: str) -> List[str]:
     base = [
         "你好，",
         "这是 ",
@@ -65,7 +65,12 @@ def _mock_tokens(prompt_preview: str) -> List[str]:
         prompt_preview[:24] or "empty",
         "。",
     ]
-    return base
+    count = min(1000, _parse_int_header(request, "X-Mock-Chunk-Count", len(base)))
+    size = min(65536, _parse_int_header(request, "X-Mock-Chunk-Bytes", 0))
+    if size:
+        # Fixed-size ASCII deltas let a slow reader exceed the socket buffer.
+        return ["x" * size] * count
+    return [base[i % len(base)] for i in range(count)]
 
 
 def _extract_last_user_text(messages: List[Dict[str, Any]]) -> str:
@@ -101,13 +106,15 @@ async def mock_openai_chat(request: Request):
     if status_override != 200:
         return JSONResponse(
             status_code=status_override,
-            content={"error": {"message": f"Injected mock error {status_override}", "type": "mock_error"}},
+            content={
+                "error": {"message": f"Injected mock error {status_override}", "type": "mock_error"}
+            },
         )
 
     model = body.get("model", "gpt-4o-mini")
     stream = bool(body.get("stream", False))
     include_usage = bool((body.get("stream_options") or {}).get("include_usage", False))
-    tokens = _mock_tokens(_extract_last_user_text(body.get("messages", [])))
+    tokens = _mock_tokens(request, _extract_last_user_text(body.get("messages", [])))
     created = int(time.time())
     chat_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
 
@@ -147,14 +154,22 @@ async def mock_openai_chat(request: Request):
                 "object": "chat.completion.chunk",
                 "created": created,
                 "model": model,
-                "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}],
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": ""},
+                        "finish_reason": None,
+                    }
+                ],
                 "usage": None,
             }
             yield b"data: " + orjson.dumps(first_chunk) + b"\n\n"
 
             for idx, tok in enumerate(tokens, start=1):
                 if stall_after and idx == stall_after:
-                    logger.info("[OpenAI] stalling for %ds at chunk %d id=%s", stall_seconds, idx, chat_id)
+                    logger.info(
+                        "[OpenAI] stalling for %ds at chunk %d id=%s", stall_seconds, idx, chat_id
+                    )
                     await asyncio.sleep(stall_seconds)
                 chunk = {
                     "id": chat_id,
@@ -223,12 +238,18 @@ async def mock_anthropic_messages(request: Request):
     if status_override != 200:
         return JSONResponse(
             status_code=status_override,
-            content={"type": "error", "error": {"type": "mock_error", "message": f"Injected mock error {status_override}"}},
+            content={
+                "type": "error",
+                "error": {
+                    "type": "mock_error",
+                    "message": f"Injected mock error {status_override}",
+                },
+            },
         )
 
     model = body.get("model", "claude-3-5-sonnet-20241022")
     stream = bool(body.get("stream", False))
-    tokens = _mock_tokens(_extract_last_user_text(body.get("messages", [])))
+    tokens = _mock_tokens(request, _extract_last_user_text(body.get("messages", [])))
     msg_id = f"msg_{uuid.uuid4().hex[:12]}"
 
     if not stream:
@@ -288,7 +309,11 @@ async def mock_anthropic_messages(request: Request):
                 if interval_ms:
                     await asyncio.sleep(interval_ms / 1000.0)
 
-            yield b"event: content_block_stop\ndata: " + orjson.dumps({"type": "content_block_stop", "index": 0}) + b"\n\n"
+            yield (
+                b"event: content_block_stop\ndata: "
+                + orjson.dumps({"type": "content_block_stop", "index": 0})
+                + b"\n\n"
+            )
 
             msg_delta = {
                 "type": "message_delta",

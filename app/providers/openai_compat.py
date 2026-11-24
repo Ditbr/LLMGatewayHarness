@@ -11,6 +11,7 @@ from app.schemas.openai import (
     ChatCompletionResponse,
     Usage,
 )
+from app.schemas.sse import SSE_DONE, StreamFrame
 
 
 class OpenAICompatProvider(AbstractProvider):
@@ -84,7 +85,7 @@ class OpenAICompatProvider(AbstractProvider):
                     raise UpstreamError(
                         502, "OpenAI stream ended before the first chunk", self.name
                     )
-                yield b"data: [DONE]\n\n"
+                yield SSE_DONE
                 return
             event = self._event(data)
             if not started:
@@ -97,5 +98,6 @@ class OpenAICompatProvider(AbstractProvider):
                     continue
             # Prefix each line when forwarding a multi-line data field.
             started = True
-            yield ("data: " + data.replace("\n", "\ndata: ") + "\n\n").encode()
+            wire = ("data: " + data.replace("\n", "\ndata: ") + "\n\n").encode()
+            yield StreamFrame(wire, event)
         raise UpstreamError(502, "OpenAI stream ended before [DONE]", self.name)

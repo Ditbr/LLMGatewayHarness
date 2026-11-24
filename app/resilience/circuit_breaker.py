@@ -52,6 +52,11 @@ class CircuitBreaker:
         self._probe_succeeded = False
         self._generation = 0
         self._opened_at = 0.0
+        self._state_observer: Callable[[CircuitState], None] | None = None
+
+    def observe_state(self, observer: Callable[[CircuitState], None]) -> None:
+        self._state_observer = observer
+        observer(self.state)
 
     def _transition(self, state: CircuitState) -> None:
         self.state = state
@@ -62,6 +67,8 @@ class CircuitBreaker:
             self._opened_at = self._clock()
         elif state == CircuitState.CLOSED:
             self._buckets = [_WindowBucket() for _ in self._buckets]
+        if self._state_observer is not None:
+            self._state_observer(state)
 
     @property
     def available(self) -> bool:

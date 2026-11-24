@@ -267,3 +267,46 @@
 **验证。** 临时容器使用 `redis:7-alpine`，设置 `TEST_REDIS_URL` 后在 Python 3.13.18 和 3.11.18 上运行全量测试，均为 **93 passed**，包含此前 86 项与 7 项新增回归测试。Python 3.11 同时使用 Redis 客户端 5.0.0、tiktoken 0.7.0 与 prometheus-client 0.20.0。Docker Compose 配置、Prometheus 配置、Ruff 基础检查与 Git 空白检查均通过。
 
 **交付与交接。** 修复提交 `4885a60` 已推送至 GitHub 和 Gitee，通过 `git ls-remote` 核对两端 `main`。临时 Redis 容器已停止。F3-1 至 F3-6 已全部勾选，后续从 Phase 4 开始。
+
+
+## 2026-11-24 · 全项目综合复核（Phase 1 ~ Phase 3 收官验收）
+
+**目标与起点。** 基于双端已同步的 `44f03f8`（Phase 3 修复提交 `4885a60`），对第三阶段全部修复项（`F3-1` 至 `F3-6`）及整个项目（Phase 1 ~ Phase 3）的架构健康度、测试覆盖与 Phase 4 就绪度进行综合 Review。
+
+1. 逐文件核验 `4885a60` 改动：`app/resilience/redis_guard.py`、`app/cache/semantic_cache.py`、`app/cache/manager.py`、`app/main.py`、`app/gateway_flow.py`、`app/observability/metrics.py`、`app/routing/classifier.py`、`app/routing/router.py` 及 `deploy/grafana/dashboards/gateway.json`，确认全部 5 项审查问题均高质量关闭且未引入新竞态：
+   - `F3-1`：`[DONE]` 作为流完成边界，屏蔽取消执行缓存回写并用 `pending_write` 协调紧邻同键读取，消除误报 `499` 与丢缓存问题；
+   - `F3-2`：`RedisSemanticCache` 升级为 `v2` 按 `{scope}` 分区（兼容 Redis Cluster Hash Slot），Lua 使用服务端时钟清理过期成员并独立裁剪分区；
+   - `F3-3`：抽取共享 `RedisFailOpenGuard`，限流与缓存共用同一故障冷却与单探针状态，消除双倍超时惩罚；
+   - `F3-4`：未达缓存层的拒绝统一标为 `NONE`，缓存命中独立使用 `provider="cache"` 标签，Grafana Panel 5 零命中返回 `0`；
+   - `F3-5`：分类器仅扫描 `user` 消息，路由 `ewma_ttft` 仅采样流式首帧，在途计数做非负保护。
+2. 核对项目整体规模与进度：核心代码与测试共约 5,065 行，[项目总计划](project-plan.md) 中 Phase 1 ~ Phase 3 全部勾选交付，仅剩 Phase 4（压测套件、性能剖析调优、容器化全栈交付与简历/架构文档整理）。
+
+**验证。** 在本机 `.venv`（Python 3.13.18，未设置 `TEST_REDIS_URL`）运行 `.venv/bin/pytest -v`，结果为 **89 passed, 4 skipped in 27.07s**（4 项真实 Redis 专项按条件跳过；结合上一交接记录，带 Docker Redis 在 Python 3.11 / 3.13 均为 **93/93** 全通）。本次复核未修改业务代码。
+**交付与交接。** 已将综合复核记录追加至本日志（尚未提交或推送）。项目已具备完整功能闭环，下一步建议编写 **Phase 4 详细工程计划（`docs/phase4-plan.md`）**，聚焦压测基线、火焰图/内存调优对比数据与全栈 Docker 交付。
+
+
+## 2026-11-24 · 编写第四阶段详细工程计划
+
+**目标与起点。** 基于 Phase 1 ~ Phase 3 冻结基线（`44f03f8`，93 项测试全通，双端已同步），起草 [Phase 4 详细工程计划表](phase4-plan.md)，完成项目最后一公里的压测、性能剖析调优与全栈容器化交付规划。
+
+1. 新建 [docs/phase4-plan.md](phase4-plan.md)（拆解为 `P4-1` 至 `P4-4`）：
+   - `P4-1`：设计零外部二进制依赖的异步压测套件 `scripts/loadtest.py`，覆盖短文本高 QPS（含直连对照测网关 Overhead）、高并发长流式 SSE、慢消费者背压与缓存+故障注入混合 4 大场景，采集分位延迟（TTFT/TPOT/E2E P50/P95/P99）、RSS 内存与 `/mock/stats` 防泄漏断言；
+   - `P4-2`：规划基线采集、`cProfile`/`tracemalloc` 热点剖析及 3 项可量化调优（重点消除热路径 SSE 二次 JSON 解码、`httpx.Limits` + 多 Worker `uvloop` 调优、不可缓存流分片即时释放），并约定全部数据经同环境实跑后沉淀至 `docs/benchmark-report.md`；
+   - `P4-3`：规划非 root 瘦身 `Dockerfile` 与 5 服务全栈 `docker-compose.yml`（`redis` + `mock-upstream` + `gateway` + `prometheus` + `grafana`）及容器端到端冒烟验证；
+   - `P4-4`：规划 `README.md` 架构图、压测对比摘要、全量双版本复测与双端收官交付。
+2. 在 [README](../README.md) 文档导航中补充 Phase 4 计划表入口。
+
+**验证。** 仅新增与更新规划文档，未改动业务代码。
+**交付与交接。** `docs/phase4-plan.md`、`README.md` 与本日志已更新在本地工作区，尚未提交或推送。下一步按 [phase4-plan.md](phase4-plan.md) 从 `P4-1` 开始执行压测套件编写与基线采集。
+
+## 2026-11-24 · 第四阶段压测、优化及容器化
+
+**目标与起点。** 按 [Phase 4 计划](phase4-plan.md) 执行。起始提交为 `44f03f8`，工作区已有阶段计划和文档导航。
+
+1. 新建 `scripts/loadtest.py`，支持四种负载、种子、并发、请求数或持续时间、直连对照、分位统计、进程树 RSS/FD 采样与 JSON/Markdown 报告。Mock 新增长度和块数控制，默认行为不变。从起始提交导出独立网关源码，使用与优化版相同的 Mock、客户端和 Redis 镜像；用 Redis DB 分离各组缓存状态。
+2. 先跑短请求的 50/100/200 并发、长流的 300/500 并发、慢消费者和缓存加故障注入基线，再用相同参数跑优化版。在单/双 Worker 对照中，分别使用 HTTPX 连接池 500/100 和每 Worker 360/180。用 `cProfile` 与 `tracemalloc` 分开采样。首次提取 profile 时，`pstats.Stats` 拒绝 `Path` 对象；改传字符串后，用已经落盘的 profile 提取结果。
+3. 让两种适配器与缓存回放携带已解析的 SSE 元数据，保留普通字节帧处理。减少统计路径重复 UTF-8 计数，并在缓存不再可写时清空已收集文本。固定高频负载的二次解析从 7,560 次降到 0，缓存限额实验保留的分片从 32 降到 0。真实慢消费的 RSS 峰值从 198.48 MiB 升到 221.77 MiB；双 Worker 在 500 并发流中的吞吐低于单 Worker。记录完整对比和限制。[压测报告](benchmark-report.md)
+4. 构建 Python 3.12-slim 多阶段镜像，网关与 Mock 共用 UID 10001 的运行镜像，通过各自端口执行健康检查。Compose 启动 Redis、Mock、网关、Prometheus 和 Grafana。网关入口为每次容器启动设置独立的 Prometheus 多进程目录，聚合请求与直方图，通过状态变化更新熔断 Gauge。
+5. 用独立 Compose 项目和回环端口执行真实 HTTP 冒烟。两种协议均返回完整 SSE，精确及语义命中、自动分级和故障切备均通过。双 Worker 共用 8 RPM，12 个同租户请求中 8 个通过、4 个返回 429。两个 Worker 都写入指标文件，首次抓取合计 20 次请求，32 条测试访问日志均可分别解析为 JSON。Prometheus 目标为 UP，Grafana 的 10 个面板共 14 条查询返回数据，Mock 活跃流回到 0。
+
+**验证。** `TEST_REDIS_URL` 指向真实 Docker Redis 7.4.12，Python 3.13.18 和 3.11.18 均为 **100 passed**。Python 3.11 使用 Redis 5.0.0、tiktoken 0.7.0、prometheus-client 0.20.0。新增 7 项压测脚本及 SSE 优化回归。Compose 配置、容器内 Prometheus 配置、Ruff 基础检查、依赖与 Git 空白检查均通过。

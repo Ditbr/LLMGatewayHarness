@@ -1,0 +1,12 @@
+**
+!app/
+!app/**
+!mock_upstream/
+!mock_upstream/**
+!pyproject.toml
+!requirements.txt
+!Dockerfile
+!scripts/
+!scripts/docker-entrypoint.sh
+**/__pycache__/
+**/*.py[cod]

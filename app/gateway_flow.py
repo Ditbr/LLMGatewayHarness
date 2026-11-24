@@ -17,6 +17,7 @@ from app.resilience.gateway import GatewayResilience, Reservation, parse_sse_dat
 from app.resilience.token_counter import estimate_bytes
 from app.routing.router import RoutePlan, SmartRouter
 from app.schemas.openai import ChatCompletionRequest, Usage
+from app.schemas.sse import SSE_DONE, StreamFrame
 
 T = TypeVar("T")
 
@@ -129,18 +130,18 @@ class StreamCapture:
         self.cacheable = flow.can_store
 
     def observe(self, frame: bytes) -> None:
-        if frame == b"data: [DONE]\n\n":
+        if frame == SSE_DONE:
             self.done = True
             return
-        event = parse_sse_data(frame)
+        if not frame.startswith(b"data: "):
+            return
+        event = frame.event if isinstance(frame, StreamFrame) else parse_sse_data(frame)
         if event is None:
             return
-        if self.reservation is not None:
-            self.reservation.observe_event(event)
         choices = event.get("choices") or []
         for choice in choices:
             if not isinstance(choice, dict):
-                self.cacheable = False
+                self._disable_cache()
                 continue
             delta = choice.get("delta") or {}
             if (
@@ -150,18 +151,24 @@ class StreamCapture:
                 or set(delta) - {"role", "content"}
                 or choice.get("logprobs") is not None
             ):
-                self.cacheable = False
+                self._disable_cache()
             if isinstance(delta, dict) and (text := delta.get("content")) and isinstance(text, str):
                 self.flow.observation.output()
                 self.output_bytes += len(text.encode("utf-8"))
                 if self.output_bytes > MAX_CACHE_BYTES:
-                    self.cacheable = False
+                    self._disable_cache()
                 if self.cacheable:
                     self.parts.append(text)
             if isinstance(choice.get("finish_reason"), str):
                 self.reason = choice["finish_reason"]
+        if self.reservation is not None:
+            self.reservation.output_bytes = self.output_bytes
         if isinstance(event.get("model"), str):
             self.model = event["model"]
+
+    def _disable_cache(self) -> None:
+        self.cacheable = False
+        self.parts.clear()
 
     def entry(self, usage: Usage | None) -> CachedCompletion | None:
         if self.done and self.cacheable and self.model and self.reason in {"stop", "length"}:

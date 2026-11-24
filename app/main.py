@@ -7,7 +7,6 @@ from typing import AsyncGenerator, Callable, Dict, Optional, Union
 
 import anyio
 import httpx
-import orjson
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from redis.asyncio import Redis
@@ -38,8 +37,8 @@ from app.resilience.redis_guard import RedisFailOpenGuard
 from app.resilience.retry import UPSTREAM_ERRORS, call_upstream, counts_as_failure
 from app.routing.router import SmartRouter
 from app.schemas.openai import ChatCompletionRequest
+from app.schemas.sse import SSE_DONE, StreamFrame
 
-SSE_DONE = b"data: [DONE]\n\n"
 GATEWAY_ERRORS = UPSTREAM_ERRORS + (RateLimitExceeded, TokenBudgetExceeded, CircuitOpenError)
 
 log_handler = logging.StreamHandler()
@@ -92,7 +91,9 @@ async def lifespan(app: FastAPI):
                 )
         app.state.resilience = GatewayResilience(settings, registry, limiter)
         app.state.router = SmartRouter(settings, registry)
-        app.state.metrics = GatewayMetrics(settings, app.state.router.models)
+        metrics = app.state.metrics = GatewayMetrics(settings, app.state.router.models)
+        cleanup.callback(metrics.close)
+        metrics.monitor_breakers(app.state.resilience.breakers)
         app.state.cache = CacheManager(
             settings,
             app.state.http_client,
@@ -180,7 +181,7 @@ def _extract_passthrough_headers(request: Request) -> Dict[str, str]:
 
 def _stream_error(exc: Exception) -> bytes:
     error = {"message": str(exc) or type(exc).__name__, "type": type(exc).__name__}
-    return b"data: " + orjson.dumps({"error": error}) + b"\n\n"
+    return StreamFrame.from_event({"error": error})
 
 
 @asynccontextmanager
@@ -478,7 +479,7 @@ async def metrics(request: Request):
     if not state.settings.metrics_enabled:
         return Response(status_code=404)
     return Response(
-        state.metrics.render(state.resilience.provider_states()),
+        state.metrics.render(),
         headers={"Content-Type": CONTENT_TYPE_LATEST},
     )
 
