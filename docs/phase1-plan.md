@@ -12,11 +12,11 @@
 | **P1-2** | 重构流式“首包前握手”与错误边界 | `app/providers/base.py`、`openai_compat.py`、`anthropic.py`、`app/main.py` | 1.5 小时 | `[x]` |
 | **P1-3** | 增强 Mock Upstream（补齐 Anthropic 卡死注入 + 活跃流统计接口） | `mock_upstream/server.py` | 30 分钟 | `[x]` |
 | **P1-4** | 编写 7 项端到端自动化测试套件 | `tests/test_e2e_streaming.py` | 1.5 小时 | `[x]` |
-| **P1-5** | 全量测试验收、勾选总表并双端推送 | `docs/project-plan.md`、`docs/phase1-plan.md` | 15 分钟 | `[ ]` |
+| **P1-5** | 全量测试验收、勾选总表并双端推送 | `docs/project-plan.md`、`docs/phase1-plan.md` | 15 分钟 | `[x]` |
 
 ---
 
-本地验收已通过。运行 `.venv/bin/pytest -v` 共通过 27 项测试。网关与 Mock 在 8000、8001 端口的健康检查均返回 200 和 `X-Trace-Id`。通过 `curl -N` 请求两种协议，各收到 14 帧，均包含用量帧和 `[DONE]`。P1-5 尚待 GitHub 与 Gitee 双端同步。
+本地验收已通过。运行 `.venv/bin/pytest -v` 共通过 27 项测试。网关与 Mock 在 8000、8001 端口的健康检查均返回 200 和 `X-Trace-Id`。通过 `curl -N` 请求两种协议，各收到 14 帧，均包含用量帧和 `[DONE]`。第一阶段代码提交为 `ba31cdf`，已同步至 GitHub 与 Gitee 的 `main` 分支。
 
 ## 逐项详细设计与实施步骤
 
