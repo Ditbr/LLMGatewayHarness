@@ -367,3 +367,20 @@
 **验证。** `TEST_REDIS_URL` 指向临时 Docker Redis 7.4.12，Python 3.13.18 和 Python 3.11.18 各通过 **110 项**，零跳过。Python 3.11 使用 redis 5.0.0、tiktoken 0.7.0 与 prometheus-client 0.20.0。Ruff、actionlint、Compose 配置、依赖和 Git 空白检查均通过。
 
 **交付与交接。** 提交 `05d44b6` 已推送 Gitee。GitHub HTTPS 推送明确拒绝创建 `.github/workflows/ci.yml`，原因是当前凭据缺少 `workflow` scope；使用经官方主机公钥校验的 SSH 连接复试，现有密钥未获授权。临时 Redis、容器探针和配置验证项目均已停止。F4-1 至 F4-4 已勾选，F4-5 的双端交付待 GitHub 授权。
+
+## 2026-11-25 · 恢复双端同步
+
+**目标与起点。** GitHub 的 `main` 核对为 `bc9249b`，Gitee 的 `main` 与本地均为 `4741a83`。两个待同步提交沿 GitHub 分支快进。
+
+1. HTTPS 凭据缺少创建工作流所需的授权，现有 SSH 密钥也无法访问。下载校验了官方 GitHub CLI，在临时配置目录启动设备授权，请仓库账号批准工作流写入权限。保留了仓库远端设置和系统 Git 凭据配置。
+
+**交付与交接。** 当前等待 GitHub 设备授权。授权后，推送本地 `main`，重新核对双端分支，再查看工作流执行结果并关闭 F4-5。
+
+## 2026-11-25 · Fix 4 双端交付完成
+
+**目标与起点。** 用户批准 GitHub CLI 设备授权。确认仓库账号 `Ditbr` 的授权包含 `workflow` scope。
+
+1. 使用临时 Git 凭据助手快进推送 GitHub 的 `main`。用 `git ls-remote` 分别验证 GitHub 和 Gitee 均指向 `4741a83`。本次推送沿用原远端地址和提交历史，系统 Git 凭据配置保留。
+2. 等待 GitHub Actions 完成，并核对作业日志。Python 3.11、3.13 各通过 110 项测试，Ruff 和 Compose 校验均通过。运行器提示 `checkout@v4` 与 `setup-python@v5` 声明的 Node.js 20 已弃用，本次使用 Node.js 24 完成执行。[托管验证记录](https://github.com/Ditbr/LLMGatewayHarness/actions/runs/45522638303)
+
+**交付与交接。** 勾选 F4-5，将确认记录提交并同步到两个远端。

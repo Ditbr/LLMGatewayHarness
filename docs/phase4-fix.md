@@ -12,7 +12,7 @@
 | **F4-2** | **P2** | Docker 入口匹配加固（兼容 `python -m uvicorn` / 前置参数）与 Compose 移除覆盖 `.env` 的 `RATE_LIMIT_RPM` 默认值 | `scripts/docker-entrypoint.sh`、`docker-compose.yml` | `[x]` |
 | **F4-3** | **P2** | 网关安全两条底线：入站请求体大小上限（`413`）与可选 API Key 鉴权开关（`401`） | `app/config.py`、`.env.example`、`app/main.py`、`tests/test_security.py` | `[x]` |
 | **F4-4** | **P2** | 新增 GitHub Actions CI 工作流（自带 `redis:7-alpine` 跑通全部 100+ 测试、Ruff 与 Compose 校验） | `.github/workflows/ci.yml` | `[x]` |
-| **F4-5** | **P3** | 更新 `README.md` 目录树、文档导航与二次调优压测摘要，全量双版本复测并双端同步 | `README.md`、`docs/phase4-fix.md`、`docs/development-log.md` | `[ ]` |
+| **F4-5** | **P3** | 更新 `README.md` 目录树、文档导航与二次调优压测摘要，全量双版本复测并双端同步 | `README.md`、`docs/phase4-fix.md`、`docs/development-log.md` | `[x]` |
 
 ---
 
@@ -117,4 +117,4 @@
 
 Python 3.11.18 和 3.13.18 各通过 110 项测试，包含真实 Redis。Docker 实测覆盖命令参数前置、模块启动、目录显式配置和容器从 `.env` 读取 RPM。CI 通过本地 actionlint 校验。
 
-实现提交 `05d44b6` 已推送至 Gitee。GitHub 拒绝更新工作流，因为 HTTPS 凭据缺少 `workflow` scope；现有 SSH 密钥也未获 GitHub 授权。F4-5 的 GitHub 同步及托管 CI 运行记录待授权完成。
+设备授权已解除 GitHub 工作流推送限制。GitHub 与 Gitee 的 `main` 均已同步至验收版本 `4741a83`。托管 CI 在 Python 3.11 和 3.13 下各通过 110 项测试，并验证了 Ruff 和 Compose 配置。[GitHub Actions 验收记录](https://github.com/Ditbr/LLMGatewayHarness/actions/runs/45522638303)
