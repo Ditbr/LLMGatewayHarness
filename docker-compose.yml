@@ -32,7 +32,6 @@ services:
       REDIS_URL: redis://redis:6379/0
       OPENAI_BASE_URL: "${GATEWAY_OPENAI_BASE_URL:-http://mock-upstream:8001}"
       ANTHROPIC_BASE_URL: "${GATEWAY_ANTHROPIC_BASE_URL:-http://mock-upstream:8001}"
-      RATE_LIMIT_RPM: "${RATE_LIMIT_RPM:-60}"
       HEALTHCHECK_PORT: "8000"
     depends_on:
       redis:

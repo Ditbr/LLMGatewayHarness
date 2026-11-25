@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     # Server
     gateway_host: str = "0.0.0.0"
     gateway_port: int = 8000
+    max_request_body_bytes: int = Field(default=2 * 1024 * 1024, gt=0)
+    gateway_api_keys: list[str] = Field(default_factory=list)
 
     # Upstreams (defaults target local mock_upstream on port 8001)
     openai_base_url: str = "http://127.0.0.1:8001"

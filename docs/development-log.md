@@ -312,3 +312,56 @@
 **验证。** `TEST_REDIS_URL` 指向真实 Docker Redis 7.4.12，Python 3.13.18 和 3.11.18 均为 **100 passed**。Python 3.11 使用 Redis 5.0.0、tiktoken 0.7.0、prometheus-client 0.20.0。新增 7 项压测脚本及 SSE 优化回归。Compose 配置、容器内 Prometheus 配置、Ruff 基础检查、依赖与 Git 空白检查均通过。
 
 **交付与交接。** 提交 `b2f95b0` 包含实现、真实压测报告、Docker 编排和回归测试。分别推送至 GitHub 与 Gitee，远端 `main` 核对一致。验收 Compose 服务和压测 Redis 已停止。P4-1 至 P4-4 均已完成。
+
+
+## 2026-11-24 · 第四阶段代码审查
+
+**目标与起点。** 基于双端已同步的 `bc9249b`（实现提交 `b2f95b0`），对 Phase 4（压测套件、SSE 优化、多进程指标、Docker 全栈编排与压测报告）进行全面 Code Review。
+
+1. 逐文件审阅 `Dockerfile`、`.dockerignore`、`docker-compose.yml`、`scripts/docker-entrypoint.sh`、`scripts/loadtest.py`、`scripts/profile_gateway.py`、`app/schemas/sse.py`、`app/gateway_flow.py`、`app/observability/metrics.py`、`app/resilience/circuit_breaker.py`、`docs/benchmark-report.md`、`README.md` 及新增测试 `tests/test_loadtest_smoke.py`、`tests/test_stream_optimization.py`。
+2. 确认实现质量扎实：多阶段非 root 镜像、Prometheus 多进程 `livesum`/`livemax` + `tmpfs`、压测脚本零外置二进制依赖、以及压测报告对收益与退化（如慢消费者 RSS 上升和双 Worker 500 并发长流表现）的客观如实记录均达到高水准。
+3. 识别出 3 项可进一步打磨的点（均非阻塞性 Bug，按优先级）：
+   - **P2（慢消费者 RSS 上升 +23 MiB 的根因与可解优化）**：`StreamFrame(bytes)` 在有界队列中同时保留了原始 `wire` 字节与完整解析后的 `event: dict`（含整份重复的 32 KiB 文本），导致慢消费者积压场景单帧内存翻倍；若在不可缓存流或帧结构中仅传递轻量元数据（`content_bytes`、`has_content`、`finish_reason`、`model`）而不长期持有完整大 `dict`，可同时实现 0 次二次解码与零额外队列内存占用。
+   - **P2（Docker 入口匹配脆弱 & Compose `RATE_LIMIT_RPM` 覆盖 `.env`）**：`scripts/docker-entrypoint.sh` 仅精确匹配 `$1=uvicorn && $2=app.main:app`，若以 `python -m uvicorn` 或前置参数方式启动会静默漏设 `PROMETHEUS_MULTIPROC_DIR`；`docker-compose.yml` 的 `environment.RATE_LIMIT_RPM: "${RATE_LIMIT_RPM:-60}"` 优先级高于 `env_file: .env`，会导致用户写在 `.env` 里的 `RATE_LIMIT_RPM` 被默认 `60` 静默覆盖。
+   - **P3（门面文档收尾 & 压测样本时长建议）**：`README.md` 的目录树仍保留 Week 2/3 占位注释且缺少 `app/gateway_flow.py`、`app/schemas/sse.py`、`deploy/`，文档导航未列出 `docs/benchmark-report.md` 和 `docs/development-log.md`；场景 A/50 仅跑 600 请求（耗时 1~2 秒），本机调度抖动较大，后续复测建议拉长至 `--duration 10` 取多轮中位数。
+
+**验证。** 在本机 `.venv`（Python 3.13.18，未设置 `TEST_REDIS_URL`）运行 `.venv/bin/pytest -v`，结果为 **96 passed, 4 skipped in 28.44s**（4 项真实 Redis 专项按条件跳过；结合上一交接记录，带 Docker Redis 在 Python 3.11 / 3.13 均为 **100/100** 通过）。本次审查未修改业务代码。
+**交付与交接。** 已将审查结论追加至本日志（尚未提交或推送）。项目四大阶段已全部落地，若需进一步抛光可按上述 3 点做一轮轻量 `phase4-fix`，否则可直接进入简历与面试准备阶段。
+
+## 2026-11-24 · 第四阶段后的补强评估
+
+**目标与起点。** 在 `bc9249b` 的代码和现有 Phase 4 审查基础上，评估项目作为上线服务和演示项目的后续补强方向。
+
+1. 核对请求入口、租户键与部署配置。对外接入的优先事项为验证凭据、以认证后的租户 ID 绑定配额和缓存，以及让 Mock 故障注入仅在演示环境启用。
+2. 对照压测报告，确认慢读 RSS、A/50 波动和 B/500 双 Worker 尾延迟是已有基线可跟踪的指标。建议对不可缓存流精简队列元数据，并用多轮长时间跑分复测。
+3. 核对 Git 跟踪文件和依赖声明，补强方向包括 PR 自动回归、真实 Redis 与 Compose 冒烟、依赖锁定。核对现有语义缓存、请求 Schema 与上游适配边界，建议补误命中样本集和真实上游契约测试。
+
+**验证与交接。** 本次为静态评估，未运行新的测试，未修改业务代码。保留此前阶段审查记录。
+
+
+## 2026-11-25 · 输出第四阶段修复与工程补强清单
+
+**目标与起点。** 将第四阶段审查发现的 3 项抛光点与面向生产/面试的高 ROI 工程补强项整理为可执行修复清单。
+
+1. 新建 [Phase 4 修复与工程补强清单](phase4-fix.md)，包含 5 项主线修复（`F4-1` 至 `F4-5`）与 3 项可选进阶加分项（`OPT-1` 至 `OPT-3`）：
+   - `F4-1`：用 `slots` 轻量 `FrameMeta` 替换 `StreamFrame` 长期持有的完整 `event: dict`，消除慢消费者队列 32 KiB 文本双份驻留并重跑场景 C 闭环验证；
+   - `F4-2`：加固 `scripts/docker-entrypoint.sh` 对 `app.main:app` 的匹配，并移除 `docker-compose.yml` 中覆盖 `.env` 的 `RATE_LIMIT_RPM` 默认值；
+   - `F4-3`：补齐网关安全两条底线——请求体大小上限（`413`）与可选白名单 API Key 鉴权（`401`）；
+   - `F4-4`：新增带 `redis:7-alpine` 的 GitHub Actions CI 工作流（`.github/workflows/ci.yml`）；
+   - `F4-5`：收尾 `README.md` 目录树、导航与压测摘要，完成双版本全量回归与双端同步。
+2. 在 [README](../README.md) 文档导航中补充 `docs/phase4-fix.md` 入口。
+
+**验证。** 仅新增与更新文档，未改动业务代码。
+**交付与交接。** 文档已写入本地工作区，尚未提交或推送。下一步按 [phase4-fix.md](phase4-fix.md) 逐项实施 `F4-1 ~ F4-5`。
+
+## 2026-11-25 · 第四阶段修复与工程补强
+
+**目标与起点。** 从 `bc9249b` 按 [Phase 4 修复清单](phase4-fix.md) 实施 F4-1 至 F4-5，开工时工作区已有审查记录、修复清单和 README 导航。
+
+1. 将 SSE 帧持有的完整事件改为 `slots` 元数据。供应器直接记录文本字节数等统计字段；不可缓存、超预算及缓存回放的帧丢弃额外文本副本。普通字节帧继续走兼容路径。回归测试让正常流式和回放在任何重复解码时失败，并覆盖 UTF-8 大帧预算。
+2. 保持相同 Mock、Redis、请求数、并发度和种子配对复测。首次宽范围复跑在 B/300 出现 7 个客户端 ConnectError，活跃流最终为零，负载工具按成功率下限中止。随后对本清单指定的 C 和高频 SSE 用新进程、同一预热顺序配对复测，两组均成功。慢读 RSS 峰值由 189.547 降至 172.125 MiB，高频 SSE 仍为零二次解码。该轮高频 QPS 为 465.980 → 454.024，E2E P99 为 137.161 → 138.564 ms。保留完整数据与复现步骤。[压测报告](benchmark-report.md)
+3. 容器入口按独立参数匹配 `app.main:app` 并保留显式指标目录。移除 Compose 对 RPM 的重复设置。实测 `uvicorn --workers 2 app.main:app` 和 `python -m uvicorn --workers 2 app.main:app` 均初始化两个 Worker 的指标文件；容器读取临时 `.env` 中自定义的 RPM 17。
+4. 加入纯 ASGI 入站保护，默认限制 2 MiB，校验声明长度和实际分块总长度，命中限额错误前不进入上游流程。可选 API Key 白名单支持两类鉴权头，租户键使用同一凭据解析规则。真实 TCP 用例覆盖只发送超限长度头、分块临界值、超限以及授权和拒绝路径。
+5. 增加 GitHub Actions 双版本作业和 Redis 服务，明确配置 Ruff 默认规则以对齐本地与 CI，避免全仓风格重写。用 actionlint 校验工作流，整理 README 目录、配置说明和复测摘要。
+
+**验证。** `TEST_REDIS_URL` 指向临时 Docker Redis 7.4.12，Python 3.13.18 和 Python 3.11.18 各通过 **110 项**，零跳过。Python 3.11 使用 redis 5.0.0、tiktoken 0.7.0 与 prometheus-client 0.20.0。Ruff、actionlint、Compose 配置、依赖和 Git 空白检查均通过。

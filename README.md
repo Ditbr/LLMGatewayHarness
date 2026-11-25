@@ -57,6 +57,8 @@ flowchart LR
 
 上述测量使用同机 Mock。双 Worker 在部分短请求负载下增加吞吐，但 500 并发长流的 P99 和 RSS 高于单 Worker；慢消费者额外占用来自队列中同时保留元数据和 wire bytes。完整四场景、直连对照、命令与环境见[压测报告](docs/benchmark-report.md)。
 
+F4-1 用同机配对复测慢消费者，RSS 峰值由 **189.547 降至 172.125 MiB**，高频 SSE 保持零二次解码。该轮高频 SSE 吞吐由 465.98 降至 454.02 QPS，E2E P99 由 137.16 升至 138.56 ms。[二次调优实测](docs/benchmark-report.md#2026-11-25--f4-1-轻量帧元数据复测)
+
 ## 文档导航
 
 - [项目整体工程计划表（Phase 1 ~ Phase 4 进度总表）](docs/project-plan.md)
@@ -67,6 +69,9 @@ flowchart LR
 - [Phase 3 详细工程计划表（P3-1 ~ P3-5 缓存、智能路由与可观测性）](docs/phase3-plan.md)
 - [Phase 3 Code Review 修复清单（F3-1 ~ F3-6）](docs/phase3-fix.md)
 - [Phase 4 详细工程计划表（P4-1 ~ P4-4 压测、调优与容器化交付）](docs/phase4-plan.md)
+- [Phase 4 Code Review 修复与工程补强清单（F4-1 ~ F4-5）](docs/phase4-fix.md)
+- [压测报告与复现命令](docs/benchmark-report.md)
+- [开发日志](docs/development-log.md)
 - [4 周开发计划表与每周后端知识大纲](docs/study-plan.md)
 - [项目开发计划与学习指南](docs/learning-guide.md)
 - [Week 1 深度学习手册（Markdown）](docs/week1-handbook.md)
@@ -76,29 +81,38 @@ flowchart LR
 
 ```text
 LLMGatewayHarness/
+├── .github/workflows/ci.yml    # 双版本、真实 Redis 回归与 Compose 校验
 ├── app/
-│   ├── main.py                 # FastAPI 入口、lifespan 全局连接池、有界队列背压与断连取消
-│   ├── config.py               # 环境配置、连接池 Limits、分层超时参数
-│   ├── schemas/openai.py       # 统一 OpenAI Chat Completions 请求/响应/Chunk Schema
-│   ├── providers/
-│   │   ├── base.py             # AbstractProvider 抽象接口与统一错误定义
-│   │   ├── openai_compat.py    # OpenAI / DeepSeek 适配器（非流式 & SSE 流式）
-│   │   ├── anthropic.py        # Anthropic /v1/messages 协议与 SSE 状态机转换器
-│   │   └── registry.py         # 模型名到 Provider 的解析注册表
-│   ├── observability/context.py# contextvars trace_id 透传
-│   ├── resilience/             # Week 2：限流、熔断、重试与 Fallback
-│   ├── routing/                # Week 3：智能路由
-│   └── cache/                  # Week 3：精确缓存 & 语义缓存
-├── mock_upstream/server.py     # 可控延迟、吐字速率与故障注入的本地 Mock 上游
-├── tests/                      # 单元测试
-├── docs/                       # 计划表、学习手册与 Word 文档
-├── scripts/                    # 四场景压测与性能剖析
-├── Dockerfile                   # 非 root 网关与 Mock 镜像
-├── docker-compose.yml           # 网关、Mock、Redis、Prometheus 与 Grafana
+│   ├── main.py                # HTTP 入口、连接池、流式背压和断连
+│   ├── ingress.py             # 入站体积限制与可选 API Key 校验
+│   ├── gateway_flow.py        # 请求路由、缓存与流式用量观测
+│   ├── config.py              # 环境配置、连接池和超时参数
+│   ├── schemas/
+│   │   ├── openai.py          # Chat Completions 协议模型
+│   │   └── sse.py             # SSE 帧及其轻量元数据
+│   ├── providers/             # OpenAI 兼容和 Anthropic 上游适配
+│   ├── observability/        # Trace ID、指标与结构化访问日志
+│   ├── resilience/           # 限流、熔断、重试与切备
+│   │   └── redis_guard.py      # Redis 共享降级冷却与恢复探针
+│   ├── routing/               # 请求分级与动态选路
+│   └── cache/                 # 精确缓存、语义缓存与 SSE 回放
+├── mock_upstream/server.py    # 本地上游模拟与故障注入
+├── deploy/                    # Prometheus 和 Grafana 配置
+├── tests/                     # 单元、真实 TCP 和 Redis 测试
+├── docs/                      # 阶段计划、开发日志、压测与学习资料
+├── scripts/                   # 压测、剖析与容器入口
+├── Dockerfile                 # 非 root 网关与 Mock 镜像
+├── docker-compose.yml         # 网关、Mock、Redis、Prometheus 与 Grafana
 ├── pyproject.toml
 ├── requirements.txt
 └── .env.example
 ```
+
+## 网关入站配置
+
+- `MAX_REQUEST_BODY_BYTES` 默认 2 MiB。固定长度和分块上传超过上限时均返回 HTTP 413。
+- 在 `.env` 中配置 `GATEWAY_API_KEYS` 的 JSON 数组可启用鉴权。请求可使用 `X-API-Key` 或 `Authorization: Bearer <token>`。默认空数组保留本地免鉴权模式，健康和指标探针可直接访问。
+- Compose 从网关的 `.env` 读取 `RATE_LIMIT_RPM`。容器自定义启动命令时，只要参数含 `app.main:app`，入口就会初始化多进程指标目录；显式设置的 `PROMETHEUS_MULTIPROC_DIR` 会保留。
 
 ## 快速启动（Week 1 本地零成本联调）
 

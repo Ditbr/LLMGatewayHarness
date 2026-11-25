@@ -10,6 +10,7 @@ import orjson
 from starlette.datastructures import Headers
 
 from app.config import Settings
+from app.ingress import request_credential
 from app.providers.registry import ProviderRegistry
 from app.resilience.circuit_breaker import CircuitBreaker, CircuitState
 from app.resilience.rate_limiter import FailOpenRateLimiter, RateLimiter
@@ -131,9 +132,5 @@ def parse_sse_data(frame: bytes) -> dict | None:
 
 
 def tenant_key(headers: Headers) -> str:
-    if api_key := headers.get("x-api-key", "").strip():
-        identity = api_key
-    else:
-        scheme, _, token = headers.get("authorization", "").partition(" ")
-        identity = token.strip() if scheme.lower() == "bearer" else ""
+    identity = request_credential(headers)
     return "anonymous" if not identity else hashlib.sha256(identity.encode()).hexdigest()

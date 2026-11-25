@@ -130,3 +130,20 @@ PYTHONPATH="$PWD" RATE_LIMIT_RPM=10000000 RATE_LIMIT_TPM=1000000000 LOG_JSON_ENA
 PYTHONPATH="$PWD" RATE_LIMIT_RPM=10000000 RATE_LIMIT_TPM=1000000000 LOG_JSON_ENABLED=false .venv/bin/python scripts/profile_gateway.py --mode memory --output /tmp/llmharness-memory.txt
 .venv/bin/python scripts/loadtest.py --scenario C --concurrency 8 --requests 8 --slow-delay 0.015 --seed 42
 ```
+
+## 2026-11-25 · F4-1 轻量帧元数据复测
+
+同一台 Apple M4、同一套 Python、Mock 和 Redis，修复前采用 `bc9249b`，修复后采用本次实现。每组从新启动的单 Worker 开始，使用 500/100 连接池、相同种子 42 和独立 Redis DB。两组均预热 100 次，然后按 C、高频 SSE 的顺序测试。由于这一轮以 C 开始，RSS 对比使用本表的配对数据。
+
+| 样本 | 并发 / 请求 | 修复前 | 修复后 |
+| --- | ---: | ---: | ---: |
+| C · RSS 采样前 / 峰值 / 收尾 (MiB) | 48 / 48 | 77.062 / 189.547 / 189.531 | 77.016 / 172.125 / 172.109 |
+| C · QPS / E2E P99 (ms) | 48 / 48 | 4.723 / 10,157.386 | 4.736 / 10,132.078 |
+| C · FD 采样前 / 峰值 / 收尾 | 48 / 48 | 36 / 132 / 36 | 37 / 132 / 36 |
+| 高频 SSE · QPS / E2E P99 (ms) | 50 / 300 | 465.980 / 137.161 | 454.024 / 138.564 |
+| 高频 SSE 剖析 · 转发层重复解码 / 捕获函数累计时间 | 30 / 120 | 0 / 26.153 ms | 0 / 7.221 ms |
+| 大流 tracemalloc · 峰值 (B) | 8 / 8 | 44,498,283 | 42,846,467 |
+
+C 使用 96 × 32 KiB 文本块，25% 的读者每帧暂停 100 ms。两组各传输 144 MiB，C 和高频 SSE 均为 100% 成功，活跃流归零。配对的 C 峰值下降 17.422 MiB（9.2%）。高频 SSE 仍零二次解码，本次采样的整体 QPS 略低，P99 略高。帧元数据只保留模型、结束原因、字节数、输出块计数和缓存资格。源端在不可缓存或累计超过缓存预算时不再保留文本。
+
+复现时沿用上文的单 Worker 环境。预热运行 `--scenario A --concurrency 25 --requests 100`，然后运行 C 的 48 并发命令，以及 `--scenario A --a-mode stream --chunks 60 --concurrency 50 --requests 300 --seed 42`。采样均用 `--pid "$GATEWAY_PID" --sample-interval 0.2`。

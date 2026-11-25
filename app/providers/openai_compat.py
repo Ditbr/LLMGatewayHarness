@@ -99,5 +99,5 @@ class OpenAICompatProvider(AbstractProvider):
             # Prefix each line when forwarding a multi-line data field.
             started = True
             wire = ("data: " + data.replace("\n", "\ndata: ") + "\n\n").encode()
-            yield StreamFrame(wire, event)
+            yield StreamFrame(wire, stats.frame_metadata(event))
         raise UpstreamError(502, "OpenAI stream ended before [DONE]", self.name)

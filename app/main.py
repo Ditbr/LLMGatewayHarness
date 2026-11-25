@@ -16,10 +16,11 @@ from prometheus_client import CONTENT_TYPE_LATEST
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.cache.manager import CacheManager
+from app.cache.manager import MAX_CACHE_BYTES, CacheManager
 from app.cache.models import CachedCompletion, replay_cached_sse
 from app.config import Settings, get_settings
 from app.gateway_flow import RequestFlow, StreamCapture
+from app.ingress import GatewayIngressMiddleware, is_chat_request
 from app.observability.context import new_trace_id, trace_id_var
 from app.observability.logging import GatewayLogFormatter
 from app.observability.metrics import GatewayMetrics, RequestObservation
@@ -122,11 +123,7 @@ class TraceIdMiddleware:
 
         metrics = getattr(scope["app"].state, "metrics", None) if "app" in scope else None
         observed = None
-        if (
-            metrics is not None
-            and scope["method"] == "POST"
-            and scope["path"].removeprefix(scope.get("root_path", "")) == "/v1/chat/completions"
-        ):
+        if metrics is not None and is_chat_request(scope):
             observed = RequestObservation(trace_id, tenant_hash=tenant_key(Headers(scope=scope)))
             scope.setdefault("state", {})["observation"] = observed
         completed = False
@@ -167,6 +164,7 @@ class TraceIdMiddleware:
             trace_id_var.reset(token)
 
 
+app.add_middleware(GatewayIngressMiddleware)
 app.add_middleware(TraceIdMiddleware)
 
 
@@ -417,6 +415,9 @@ class ProxyStreamResponse(Response):
                         reservation.opened = True
                     if flow is not None:
                         capture = StreamCapture(flow, reservation)
+                    opened.stats.limit_content(
+                        opened.first_frame, MAX_CACHE_BYTES if capture and capture.cacheable else 0
+                    )
                     frames = _bounded_sse_stream(
                         opened, self.settings.stream_queue_maxsize, on_error
                     )

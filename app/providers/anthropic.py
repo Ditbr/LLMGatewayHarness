@@ -164,16 +164,15 @@ class AnthropicProvider(AbstractProvider):
         input_tokens = output_tokens = 0
 
         def chunk(choices: List[Dict[str, Any]], usage: Optional[Usage] = None) -> bytes:
-            return StreamFrame.from_event(
-                {
-                    "id": msg_id,
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": model_name,
-                    "choices": choices,
-                    "usage": usage.model_dump() if usage is not None else None,
-                }
-            )
+            event = {
+                "id": msg_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model_name,
+                "choices": choices,
+                "usage": usage.model_dump() if usage is not None else None,
+            }
+            return StreamFrame.from_event(event, stats.frame_metadata(event))
 
         started = False
         async for field, data in sse_events(response):

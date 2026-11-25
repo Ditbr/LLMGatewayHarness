@@ -10,6 +10,7 @@ import httpx
 import orjson
 
 from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse, Usage
+from app.schemas.sse import FrameMeta, StreamFrame
 
 
 class UpstreamError(Exception):
@@ -31,6 +32,26 @@ class UpstreamError(Exception):
 class StreamStats:
     ttft_seconds: float = 0.0
     usage: Optional[Usage] = None
+    content_budget: int | None = None
+
+    def frame_metadata(self, event: dict[str, Any]) -> FrameMeta:
+        meta = FrameMeta.from_event(event, retain_text=self.content_budget != 0)
+        return self._budget_metadata(meta)
+
+    def limit_content(self, first_frame: bytes, budget: int) -> None:
+        self.content_budget = budget
+        if isinstance(first_frame, StreamFrame):
+            first_frame.meta = self._budget_metadata(first_frame.meta)
+
+    def _budget_metadata(self, meta: FrameMeta) -> FrameMeta:
+        if not meta.cacheable_delta:
+            self.content_budget = 0
+        if self.content_budget is not None:
+            if meta.content_bytes > self.content_budget:
+                self.content_budget = 0
+                return meta.without_text()
+            self.content_budget -= meta.content_bytes
+        return meta
 
 
 @dataclass

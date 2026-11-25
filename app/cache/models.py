@@ -94,7 +94,8 @@ async def replay_cached_sse(
                 **envelope,
                 "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
                 **usage,
-            }
+            },
+            retain_text=False,
         )
 
     yield chunk({"role": "assistant", "content": ""})
@@ -103,6 +104,6 @@ async def replay_cached_sse(
     yield chunk({}, cached.finish_reason)
     if include_usage and cached.usage is not None:
         yield StreamFrame.from_event(
-            {**envelope, "choices": [], "usage": cached.usage.model_dump()}
+            {**envelope, "choices": [], "usage": cached.usage.model_dump()}, retain_text=False
         )
     yield SSE_DONE

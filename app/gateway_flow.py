@@ -17,7 +17,7 @@ from app.resilience.gateway import GatewayResilience, Reservation, parse_sse_dat
 from app.resilience.token_counter import estimate_bytes
 from app.routing.router import RoutePlan, SmartRouter
 from app.schemas.openai import ChatCompletionRequest, Usage
-from app.schemas.sse import SSE_DONE, StreamFrame
+from app.schemas.sse import SSE_DONE, FrameMeta, StreamFrame
 
 T = TypeVar("T")
 
@@ -135,36 +135,31 @@ class StreamCapture:
             return
         if not frame.startswith(b"data: "):
             return
-        event = frame.event if isinstance(frame, StreamFrame) else parse_sse_data(frame)
-        if event is None:
-            return
-        choices = event.get("choices") or []
-        for choice in choices:
-            if not isinstance(choice, dict):
-                self._disable_cache()
-                continue
-            delta = choice.get("delta") or {}
+        if isinstance(frame, StreamFrame):
+            meta = frame.meta
+        else:
+            event = parse_sse_data(frame)
+            if event is None:
+                return
+            meta = FrameMeta.from_event(event, retain_text=self.cacheable)
+        self.output_bytes += meta.content_bytes
+        for _ in range(meta.output_chunks):
+            self.flow.observation.output()
+        if self.cacheable:
             if (
-                choice.get("index", 0) != 0
-                or len(choices) != 1
-                or not isinstance(delta, dict)
-                or set(delta) - {"role", "content"}
-                or choice.get("logprobs") is not None
+                not meta.cacheable_delta
+                or self.output_bytes > MAX_CACHE_BYTES
+                or (meta.content_bytes and meta.content_text is None)
             ):
                 self._disable_cache()
-            if isinstance(delta, dict) and (text := delta.get("content")) and isinstance(text, str):
-                self.flow.observation.output()
-                self.output_bytes += len(text.encode("utf-8"))
-                if self.output_bytes > MAX_CACHE_BYTES:
-                    self._disable_cache()
-                if self.cacheable:
-                    self.parts.append(text)
-            if isinstance(choice.get("finish_reason"), str):
-                self.reason = choice["finish_reason"]
+            elif meta.content_text is not None:
+                self.parts.append(meta.content_text)
         if self.reservation is not None:
             self.reservation.output_bytes = self.output_bytes
-        if isinstance(event.get("model"), str):
-            self.model = event["model"]
+        if meta.finish_reason is not None:
+            self.reason = meta.finish_reason
+        if meta.model is not None:
+            self.model = meta.model
 
     def _disable_cache(self) -> None:
         self.cacheable = False
