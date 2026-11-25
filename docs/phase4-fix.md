@@ -116,3 +116,5 @@
 慢消费者配对实测 RSS 峰值由 189.547 降至 172.125 MiB，高频 SSE 保持零二次解码。详见[压测报告](benchmark-report.md)。
 
 Python 3.11.18 和 3.13.18 各通过 110 项测试，包含真实 Redis。Docker 实测覆盖命令参数前置、模块启动、目录显式配置和容器从 `.env` 读取 RPM。CI 通过本地 actionlint 校验。
+
+实现提交 `05d44b6` 已推送至 Gitee。GitHub 拒绝更新工作流，因为 HTTPS 凭据缺少 `workflow` scope；现有 SSH 密钥也未获 GitHub 授权。F4-5 的 GitHub 同步及托管 CI 运行记录待授权完成。

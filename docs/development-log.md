@@ -365,3 +365,5 @@
 5. 增加 GitHub Actions 双版本作业和 Redis 服务，明确配置 Ruff 默认规则以对齐本地与 CI，避免全仓风格重写。用 actionlint 校验工作流，整理 README 目录、配置说明和复测摘要。
 
 **验证。** `TEST_REDIS_URL` 指向临时 Docker Redis 7.4.12，Python 3.13.18 和 Python 3.11.18 各通过 **110 项**，零跳过。Python 3.11 使用 redis 5.0.0、tiktoken 0.7.0 与 prometheus-client 0.20.0。Ruff、actionlint、Compose 配置、依赖和 Git 空白检查均通过。
+
+**交付与交接。** 提交 `05d44b6` 已推送 Gitee。GitHub HTTPS 推送明确拒绝创建 `.github/workflows/ci.yml`，原因是当前凭据缺少 `workflow` scope；使用经官方主机公钥校验的 SSH 连接复试，现有密钥未获授权。临时 Redis、容器探针和配置验证项目均已停止。F4-1 至 F4-4 已勾选，F4-5 的双端交付待 GitHub 授权。
